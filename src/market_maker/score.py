@@ -14,10 +14,16 @@ Metrics, per pair and agent (``strategy/model``), pooled over sessions as ratios
 
 Intervals: a session bootstrap (resample whole sessions with replacement), percentile 95%,
 fixed seed. Sessions are the unit because fills inside one session are not independent.
+
+The output names what it was made from: ``inputs`` (each session file's name, sha256, commit,
+start, length) and, from the CLI, ``selection`` (the arguments and what they left out) and
+``grade.bands`` (the bands file's name, size, sha256 and version). A bands file that the
+grader cannot read exactly as written is an error, not a pass (``check_bands``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 from collections.abc import Iterable, Sequence
@@ -38,6 +44,7 @@ class Session:
     hours: float
     end_reason: str | None
     agents: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # pair -> name -> snap
+    sha256: str = ""  # of the file's bytes
 
     @property
     def commit(self) -> str:
@@ -49,32 +56,40 @@ class Session:
 
 
 def load_session(path: str | Path) -> Session | None:
-    """Returns None for a file with no header or no round (nothing to score)."""
+    """Returns None for a file with no header or no round (nothing to score).
+
+    ``complete`` means the session wrote its final line and ended on its own clock (end
+    reason ``end``); a killed job, an interrupt or a client error leaves it false. A file
+    that holds two sessions is refused: the first would be lost without a word.
+    """
     header: dict[str, Any] | None = None
     last: dict[str, Any] | None = None
-    complete = False
+    final = False
     end_reason = None
-    with open(path) as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                break  # a torn last line from a killed job
-            kind = obj.get("kind")
-            if kind == "header":
-                header = obj
-            elif kind in ("round", "final"):
-                last = obj
-                complete = kind == "final"
-            elif kind == "end":
-                end_reason = obj.get("reason")
+    raw = Path(path).read_bytes()
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            break  # a torn last line from a killed job
+        kind = obj.get("kind")
+        if kind == "header":
+            if header is not None:
+                raise ValueError(f"{path}: two sessions in one file")
+            header = obj
+        elif kind in ("round", "final"):
+            last = obj
+            final = kind == "final"
+        elif kind == "end":
+            end_reason = obj.get("reason")
     if header is None or last is None:
         return None
     hours = float(last.get("feed", {}).get("wall_s", 0.0)) / 3600.0
-    s = Session(str(path), header, last, complete, hours, end_reason)
+    complete = final and end_reason == "end"
+    s = Session(str(path), header, last, complete, hours, end_reason, sha256=hashlib.sha256(raw).hexdigest())
     for pair, p in last.get("pairs", {}).items():
         s.agents[pair] = dict(p.get("agents", {}))
     return s
@@ -174,7 +189,19 @@ def _interval(vals: list[float], reps: int) -> tuple[float | None, float | None]
     return (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])
 
 
-_FIELDS = ("notional", "fills", "hours", "pnl", "spread", "adv60", "inv", "ref_notional", "ref_pnl")
+_FIELDS = (
+    "notional",
+    "fills",
+    "hours",
+    "pnl",
+    "spread",
+    "adv60",
+    "inv",
+    "gap_notional",  # the model's sums over the sessions that also ran its L3 reference:
+    "gap_pnl",  # the same sessions gap_metrics uses, so the interval is the point's interval
+    "ref_notional",
+    "ref_pnl",
+)
 
 
 def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float, ...]]:
@@ -187,6 +214,7 @@ def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float
         if a is None:
             rows.append((0.0,) * len(_FIELDS))
             continue
+        both = r is not None
         rows.append(
             (
                 float(a["notional_usd"]),
@@ -196,6 +224,8 @@ def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float
                 float(a["spread_usd"]),
                 float(a["adverse_usd"]["60"]),
                 float(a["inventory_usd"]),
+                float(a["notional_usd"]) if both else 0.0,
+                float(a["pnl_prefee_usd"]) if both else 0.0,
                 float(r["notional_usd"]) if r is not None else 0.0,
                 float(r["pnl_prefee_usd"]) if r is not None else 0.0,
             )
@@ -204,15 +234,15 @@ def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float
 
 
 def _stats(tot: Sequence[float]) -> dict[str, float | None]:
-    notional, fills, hours, pnl, spread, adv60, inv, rn, rp = tot
+    notional, fills, hours, pnl, spread, adv60, inv, gn, gp, rn, rp = tot
     return {
         "pnl_prefee_bps": _bps(pnl, notional),
         "spread_bps": _bps(spread, notional),
         "adverse_60s_bps": _bps(adv60, notional),
         "inventory_bps": _bps(inv, notional),
         "fills_per_hour": fills / hours if hours > 0 else None,
-        "fill_ratio": notional / rn if rn > 0 else None,
-        "pnl_gap_bps": _bps(pnl - rp, rn),
+        "fill_ratio": gn / rn if rn > 0 else None,
+        "pnl_gap_bps": _bps(gp - rp, rn),
     }
 
 
@@ -248,7 +278,7 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
     for pair in pairs:
         checks = n_checks = 0.0
         min_j = 1.0
-        events = backwards = chain_checked = chain_breaks = 0
+        events = backwards = chain_checked = chain_breaks = chain_unchecked = 0
         held = moved = late = refused = off_grid = 0
         gaps: dict[str, int] = {}
         for s in sessions:
@@ -267,6 +297,7 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
             chain = fp.get("chain", {})
             chain_checked += int(chain.get("checked", 0))
             chain_breaks += int(chain.get("breaks", 0))
+            chain_unchecked += int(chain.get("unchecked", 0))
             ro = fp.get("reorder", {})
             held += int(ro.get("events", 0))
             moved += int(ro.get("moved", 0))
@@ -284,6 +315,7 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
             "chain_checked": chain_checked,
             "chain_breaks": chain_breaks,
             "chain_breaks_per_million": 1e6 * chain_breaks / chain_checked if chain_checked else None,
+            "chain_unchecked": chain_unchecked,  # order messages the missed-message check could not read
             # exchange-time ordering (DECISIONS D-14): events released after a later arrival,
             # and events that still missed their place after the hold
             "reordered_frac": moved / held if held else None,
@@ -297,6 +329,8 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
 
 
 def coverage(sessions: Sequence[Session], since_unix: float, until_unix: float) -> float | None:
+    """Session hours as a share of the window's hours (reported by the CLI when both ends
+    of the window are given)."""
     span_h = (until_unix - since_unix) / 3600.0
     return None if span_h <= 0 else sum(s.hours for s in sessions) / span_h
 
@@ -307,6 +341,18 @@ def score(sessions: Sequence[Session], reps: int = 2000) -> dict[str, Any]:
         "complete_sessions": sum(s.complete for s in sessions),
         "hours": sum(s.hours for s in sessions),
         "commits": sorted({s.commit for s in sessions}),
+        "inputs": [
+            {
+                "file": Path(s.path).name,
+                "sha256": s.sha256,
+                "commit": s.commit,
+                "started_unix": s.started_unix,
+                "hours": s.hours,
+                "complete": s.complete,
+                "end_reason": s.end_reason,
+            }
+            for s in sessions
+        ],
         "feed": feed_health(sessions),
         "pairs": {},
     }
@@ -326,13 +372,39 @@ def score(sessions: Sequence[Session], reps: int = 2000) -> dict[str, Any]:
     return out
 
 
-def load_all(paths: Iterable[str | Path]) -> list[Session]:
-    out = []
+def load_report(paths: Iterable[str | Path]) -> tuple[list[Session], dict[str, int]]:
+    """Sessions from files, each session once. A file with the bytes of one already read is
+    dropped and counted; two different files for one session (same commit and start time) are
+    refused, since nothing says which is the session."""
+    out: list[Session] = []
+    counts = {"files": 0, "unscorable": 0, "duplicates": 0}
+    seen: set[str] = set()
+    starts: dict[tuple[str, float], str] = {}
     for p in paths:
+        counts["files"] += 1
         s = load_session(p)
-        if s is not None:
-            out.append(s)
-    return out
+        if s is None:
+            counts["unscorable"] += 1
+            continue
+        if s.sha256 in seen:
+            counts["duplicates"] += 1
+            continue
+        seen.add(s.sha256)
+        key = (s.commit, s.started_unix)
+        if key in starts:
+            raise ValueError(f"{p} and {starts[key]} are two files for the session started at {key[1]}")
+        starts[key] = s.path
+        out.append(s)
+    return out, counts
+
+
+def load_all(paths: Iterable[str | Path]) -> list[Session]:
+    return load_report(paths)[0]
+
+
+def file_identity(path: str | Path) -> dict[str, Any]:
+    raw = Path(path).read_bytes()
+    return {"file": Path(path).name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
 # ---- grading against frozen bands ------------------------------------------------------------
@@ -346,6 +418,52 @@ def _lookup(out: dict[str, Any], claim: dict[str, Any]) -> float | None:
     return None if v is None else float(v)
 
 
+_CLAIM_KEYS = {
+    "metric": {"id", "kind", "note", "pair", "agent", "metric", "vs_l3", "lo", "hi"},
+    "feed": {"id", "kind", "note", "pair", "metric", "lo", "hi"},
+    "identity": {"id", "kind", "note"},
+}
+_CLAIM_NEEDS = {"metric": ("pair", "agent", "metric"), "feed": ("pair", "metric"), "identity": ()}
+
+
+def check_bands(bands: dict[str, Any]) -> None:
+    """Refuse a bands file the grader would not read exactly as written: a claim with no id or
+    a repeated id, an unknown kind, a key the grader does not know (a misspelt bound would
+    otherwise be no bound), a missing field, no bound at all, a bound that is not a number,
+    or ``lo`` above ``hi``."""
+    claims = bands.get("claims")
+    if not isinstance(claims, list) or not claims:
+        raise ValueError("bands: no claims")
+    ids: set[str] = set()
+    for c in claims:
+        cid = c.get("id") if isinstance(c, dict) else None
+        if not isinstance(cid, str) or not cid:
+            raise ValueError(f"bands: a claim without an id: {c!r}")
+        if cid in ids:
+            raise ValueError(f"bands: claim id {cid!r} is used twice")
+        ids.add(cid)
+        kind = c.get("kind", "metric")
+        if kind not in _CLAIM_KEYS:
+            raise ValueError(f"bands: claim {cid}: unknown kind {kind!r}")
+        extra = sorted(set(c) - _CLAIM_KEYS[kind])
+        if extra:
+            raise ValueError(f"bands: claim {cid}: unknown keys {extra}")
+        missing = [k for k in _CLAIM_NEEDS[kind] if not isinstance(c.get(k), str) or not c[k]]
+        if missing:
+            raise ValueError(f"bands: claim {cid}: missing {missing}")
+        if "vs_l3" in c and not isinstance(c["vs_l3"], bool):
+            raise ValueError(f"bands: claim {cid}: vs_l3 must be true or false")
+        if kind == "identity":
+            continue
+        bounds = [c[k] for k in ("lo", "hi") if c.get(k) is not None]
+        if not bounds:
+            raise ValueError(f"bands: claim {cid}: no bound (lo or hi)")
+        if any(isinstance(b, bool) or not isinstance(b, (int, float)) for b in bounds):
+            raise ValueError(f"bands: claim {cid}: a bound is not a number")
+        if len(bounds) == 2 and bounds[0] > bounds[1]:
+            raise ValueError(f"bands: claim {cid}: lo is above hi")
+
+
 def grade(out: dict[str, Any], bands: dict[str, Any]) -> dict[str, Any]:
     """Grade a ``score`` output against a bands file.
 
@@ -353,15 +471,19 @@ def grade(out: dict[str, Any], bands: dict[str, Any]) -> dict[str, Any]:
     ``pair``, ``agent``, ``metric`` (optionally ``vs_l3: true``) with ``lo`` and/or ``hi``
     (inclusive), or ``kind: "identity"`` (every agent's identity holds), or
     ``kind: "feed"`` with ``pair``, ``metric`` and bounds on the feed-health value. A claim
-    whose value is missing is graded ``no_data``, never pass.
+    whose value is missing is graded ``no_data``, never pass; so is the identity claim when
+    the output has no agent. ``check_bands`` runs first and raises on a malformed file.
     """
+    check_bands(bands)
     results = []
     for c in bands["claims"]:
         kind = c.get("kind", "metric")
         val: float | bool | None
+        ok: bool | None
         if kind == "identity":
-            val = all(a.get("identity_ok", False) for p in out.get("pairs", {}).values() for a in p.values())
-            ok: bool | None = bool(val) and out.get("sessions", 0) > 0
+            agents = [a for p in out.get("pairs", {}).values() for a in p.values()]
+            val = all(a.get("identity_ok", False) for a in agents) if agents else None
+            ok = None if val is None else bool(val)
         else:
             if kind == "feed":
                 v = out.get("feed", {}).get(c["pair"], {}).get(c["metric"])

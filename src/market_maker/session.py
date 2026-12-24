@@ -293,6 +293,7 @@ class Session:
                 "chain": {
                     "checked": self.chain.checked[orders_channel(p)],
                     "breaks": self.chain.breaks[orders_channel(p)],
+                    "unchecked": self.chain.unchecked[orders_channel(p)],
                 },
                 "delay_hist": self.delay_hist[p],
                 "book_checks": agg,

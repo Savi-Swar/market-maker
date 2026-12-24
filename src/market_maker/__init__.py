@@ -10,7 +10,7 @@ from pathlib import Path
 
 from market_maker.config import Config
 from market_maker.recorder import RecordWriter, now_us, read_records
-from market_maker.score import grade, load_all, score, select
+from market_maker.score import coverage, file_identity, grade, load_report, score, select
 from market_maker.session import Session
 
 
@@ -45,10 +45,11 @@ def cmd_live(args: argparse.Namespace) -> int:
         sess.feed_record(rec)
 
     stop = now_us() + int(args.minutes * 60e6)
-    reason = "end"
+    reason = "error"  # what the file says if the client raises: not a session that ran its length
     try:
         stats = asyncio.run(run_live(list(cfg.pairs), on_record, stop, check_s=args.check_s))
         print(json.dumps({"client": stats}))
+        reason = "end"
     except KeyboardInterrupt:
         reason = "interrupted"
     finally:
@@ -70,16 +71,37 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 
 def cmd_score(args: argparse.Namespace) -> int:
+    """Exit status: 0 when sessions were scored (a failed band is a result, not an error;
+    it is in the output and on stderr), 2 when no session was selected."""
+    loaded, counts = load_report(args.paths)
     sessions = select(
-        load_all(args.paths),
+        loaded,
         commit=args.commit,
         since_unix=args.since_unix,
         until_unix=args.until_unix,
         min_hours=args.min_hours,
     )
+    if not sessions:
+        print(f"no session selected ({counts['files']} files given)", file=sys.stderr)
+        return 2
     out = score(sessions, reps=args.reps)
+    window = args.since_unix is not None and args.until_unix is not None
+    out["selection"] = {
+        "commit": args.commit,
+        "since_unix": args.since_unix,
+        "until_unix": args.until_unix,
+        "min_hours": args.min_hours,
+        "reps": args.reps,
+        **counts,
+        "not_selected": len(loaded) - len(sessions),
+        "coverage_frac": coverage(sessions, args.since_unix, args.until_unix) if window else None,
+    }
     if args.bands:
-        out["grade"] = grade(out, json.loads(Path(args.bands).read_text()))
+        bands = json.loads(Path(args.bands).read_text())
+        g = grade(out, bands)
+        g["bands"] = {**file_identity(args.bands), "version": bands.get("version")}
+        out["grade"] = g
+        print(f"graded: {g['passed']} pass, {g['failed']} fail, {g['no_data']} no data", file=sys.stderr)
     text = json.dumps(out, indent=1, sort_keys=True)
     if args.out:
         Path(args.out).write_text(text + "\n")

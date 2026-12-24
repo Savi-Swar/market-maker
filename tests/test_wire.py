@@ -265,6 +265,12 @@ def test_chain_check_flags_a_missing_message_per_channel() -> None:
     # a null predecessor in mid-stream (the venue restarted): the book must be rebuilt
     assert c.broke({**_chained(a, "e10", "e9"), "pre_event_id": None})
     assert c.breaks[a] == 2
+    # an order message whose id is gone or retyped cannot be checked: counted, never a break
+    assert not c.unchecked
+    assert not c.broke({"channel": a, "event": "order_created", "data": {}})
+    assert not c.broke({**_chained(a, "e11", "e10"), "event_id": 11})
+    assert not c.broke({"channel": a, "event": "bts:subscription_succeeded", "data": {}})
+    assert dict(c.unchecked) == {a: 2} and c.breaks[a] == 2 and c.checked[a] == 4
 
 
 def test_market_order_lines_parse_and_an_off_grid_delete_price_is_rounded_and_flagged() -> None:
