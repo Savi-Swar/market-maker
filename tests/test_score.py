@@ -248,14 +248,14 @@ def test_feed_health_pools_event_order_and_refused_messages(tmp_path: Path) -> N
     files = [
         write_session(tmp_path / "a.jsonl", ag, reorder=(1_000_000, 8_000, 2), refused=1, off_grid=1),
         write_session(
-            tmp_path / "b.jsonl", ag, started=2000, reorder=(3_000_000, 12_000, 6), refused=2, off_grid=2
+            tmp_path / "b.jsonl", ag, started=2000, reorder=(3_000_000, 12_000, 6), refused=2, off_grid=4
         ),
     ]
     out = score([s for s in map(load_session, files) if s], reps=10)
     feed = out["feed"]["btcusd"]
     assert abs(feed["reordered_frac"] - 20_000 / 4_000_000) < 1e-15
     assert feed["out_of_order"] == 8 and abs(feed["out_of_order_per_million"] - 2.0) < 1e-12
-    assert (feed["parse_errors"], feed["off_grid_delete_prices"]) == (3, 3)
+    assert (feed["parse_errors"], feed["off_grid_delete_prices"]) == (3, 5)
     g = grade(
         out,
         {
