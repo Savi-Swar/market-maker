@@ -22,6 +22,7 @@ L2 approximations, and exact P&L attribution. Paper only: no real orders, ever.
 - `stream.py` Sequencer: buffers until a REST snapshot that reaches back to the first buffered event, then replays.
 - `book.py` L3 book (FIFO levels, lazy heaps; aggressive orders held aside until their timestamp settles).
 - `queue.py` fill models + shared rules; `engine.py` runs many agents (strategy x model x latency) on one book; `ledger.py` exact attribution.
+- `score.py` pools session files (ratio of sums, bps of notional, gaps vs L3, session bootstrap CIs); CLI `market-maker score`.
 - `session.py` rounds of aggregate JSON (no prices, ids or levels) + lagged shadow book for REST checks; `config.py` defaults = DECISIONS.md.
 
 ## Rules not visible in the code

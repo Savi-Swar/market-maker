@@ -10,6 +10,7 @@ from pathlib import Path
 
 from market_maker.config import Config
 from market_maker.recorder import RecordWriter, now_us, read_records
+from market_maker.score import load_all, score, select
 from market_maker.session import Session
 
 
@@ -68,6 +69,24 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_score(args: argparse.Namespace) -> int:
+    sessions = select(
+        load_all(args.paths),
+        commit=args.commit,
+        since_unix=args.since_unix,
+        until_unix=args.until_unix,
+        min_hours=args.min_hours,
+    )
+    out = score(sessions, reps=args.reps)
+    text = json.dumps(out, indent=1, sort_keys=True)
+    if args.out:
+        Path(args.out).write_text(text + "\n")
+    else:
+        print(text)
+    print(f"scored {out['sessions']} sessions, {out['hours']:.1f} h", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="market-maker", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -85,6 +104,15 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--pairs", nargs="+", default=list(Config().pairs))
     rep.add_argument("--round-s", type=int, default=Config().round_s)
     rep.set_defaults(fn=cmd_replay)
+    sc = sub.add_parser("score", help="pool session aggregate files into metrics with bootstrap CIs")
+    sc.add_argument("paths", nargs="+")
+    sc.add_argument("--commit", default=None, help="only sessions run at this commit")
+    sc.add_argument("--since-unix", type=float, default=None)
+    sc.add_argument("--until-unix", type=float, default=None)
+    sc.add_argument("--min-hours", type=float, default=0.0)
+    sc.add_argument("--reps", type=int, default=2000)
+    sc.add_argument("--out", default=None)
+    sc.set_defaults(fn=cmd_score)
     args = ap.parse_args(argv)
     return int(args.fn(args))
 

@@ -1,0 +1,311 @@
+"""Scorer: pool session aggregate files into the forward-test metrics.
+
+Input: session JSONL files (header, rounds, final, end) as written by ``session.py``. Rounds are
+cumulative, so each session contributes its ``final`` line, or its last round if the job was
+killed (flagged ``complete: false``).
+
+Metrics, per pair and agent (``strategy/model``), pooled over sessions as ratios of sums:
+
+- ``*_bps``: P&L components in basis points of traded notional (pre-fee P&L, spread, adverse
+  selection at each horizon, inventory, fees at each tier).
+- ``fills_per_hour`` and ``notional_per_hour_usd``.
+- gaps against L3 truth for the same strategy: ``fill_ratio`` (model notional / L3 notional) and
+  ``pnl_gap_bps`` ((model pre-fee P&L - L3 pre-fee P&L) / L3 notional).
+
+Intervals: a session bootstrap (resample whole sessions with replacement), percentile 95%,
+fixed seed. Sessions are the unit because fills inside one session are not independent.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+L3 = "l3"
+COMPONENTS = ("pnl_prefee_usd", "spread_usd", "inventory_usd")
+
+
+@dataclass(slots=True)
+class Session:
+    path: str
+    header: dict[str, Any]
+    final: dict[str, Any]
+    complete: bool
+    hours: float
+    end_reason: str | None
+    agents: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # pair -> name -> snap
+
+    @property
+    def commit(self) -> str:
+        return str(self.header.get("commit", ""))
+
+    @property
+    def started_unix(self) -> float:
+        return float(self.header.get("started_unix", 0.0))
+
+
+def load_session(path: str | Path) -> Session | None:
+    """Returns None for a file with no header or no round (nothing to score)."""
+    header: dict[str, Any] | None = None
+    last: dict[str, Any] | None = None
+    complete = False
+    end_reason = None
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                break  # a torn last line from a killed job
+            kind = obj.get("kind")
+            if kind == "header":
+                header = obj
+            elif kind in ("round", "final"):
+                last = obj
+                complete = kind == "final"
+            elif kind == "end":
+                end_reason = obj.get("reason")
+    if header is None or last is None:
+        return None
+    hours = float(last.get("feed", {}).get("wall_s", 0.0)) / 3600.0
+    s = Session(str(path), header, last, complete, hours, end_reason)
+    for pair, p in last.get("pairs", {}).items():
+        s.agents[pair] = dict(p.get("agents", {}))
+    return s
+
+
+def select(
+    sessions: Iterable[Session],
+    commit: str | None = None,
+    since_unix: float | None = None,
+    until_unix: float | None = None,
+    min_hours: float = 0.0,
+) -> list[Session]:
+    out = []
+    for s in sessions:
+        if commit is not None and s.commit != commit:
+            continue
+        if since_unix is not None and s.started_unix < since_unix:
+            continue
+        if until_unix is not None and s.started_unix >= until_unix:
+            continue
+        if s.hours < min_hours:
+            continue
+        out.append(s)
+    return sorted(out, key=lambda s: s.started_unix)
+
+
+# ---- pooled metrics --------------------------------------------------------------------------
+def _sum(sessions: Sequence[Session], pair: str, name: str, *path: str) -> float:
+    """Sum of the field at ``path`` (e.g. ``"adverse_usd", "60"``) over the sessions that ran
+    ``name``."""
+    tot = 0.0
+    for s in sessions:
+        a: Any = s.agents.get(pair, {}).get(name)
+        if a is None:
+            continue
+        for k in path:
+            a = a[k]
+        tot += float(a)
+    return tot
+
+
+def _bps(num: float, den: float) -> float | None:
+    return None if den <= 0 else 1e4 * num / den
+
+
+def agent_metrics(sessions: Sequence[Session], pair: str, name: str) -> dict[str, Any]:
+    notional = _sum(sessions, pair, name, "notional_usd")
+    hours = sum(s.hours for s in sessions if name in s.agents.get(pair, {}))
+    m: dict[str, Any] = {
+        "sessions": sum(1 for s in sessions if name in s.agents.get(pair, {})),
+        "hours": hours,
+        "fills": _sum(sessions, pair, name, "fills"),
+        "notional_usd": notional,
+    }
+    m["fills_per_hour"] = m["fills"] / hours if hours > 0 else None
+    m["notional_per_hour_usd"] = notional / hours if hours > 0 else None
+    for c in COMPONENTS:
+        m[c.replace("_usd", "_bps")] = _bps(_sum(sessions, pair, name, c), notional)
+    for h in ("1", "10", "60"):
+        m[f"adverse_{h}s_bps"] = _bps(_sum(sessions, pair, name, "adverse_usd", h), notional)
+    for tier in ("base", "top"):
+        fee = _sum(sessions, pair, name, "fees_usd", tier)
+        m[f"fees_{tier}_bps"] = _bps(fee, notional)
+        pre = _sum(sessions, pair, name, "pnl_prefee_usd")
+        m[f"pnl_net_{tier}_bps"] = _bps(pre - fee, notional)
+    m["identity_ok"] = all(
+        s.agents[pair][name].get("identity_ok", False) for s in sessions if name in s.agents.get(pair, {})
+    )
+    return m
+
+
+def gap_metrics(sessions: Sequence[Session], pair: str, name: str) -> dict[str, float | None]:
+    """Gap of ``strategy/model`` against ``strategy/l3`` (same strategy, same sessions)."""
+    strat = name.split("/", 1)[0]
+    ref = f"{strat}/{L3}"
+    both = [s for s in sessions if name in s.agents.get(pair, {}) and ref in s.agents.get(pair, {})]
+    n_ref = _sum(both, pair, ref, "notional_usd")
+    n_m = _sum(both, pair, name, "notional_usd")
+    p_ref = _sum(both, pair, ref, "pnl_prefee_usd")
+    p_m = _sum(both, pair, name, "pnl_prefee_usd")
+    return {
+        "fill_ratio": None if n_ref <= 0 else n_m / n_ref,
+        "pnl_gap_bps": _bps(p_m - p_ref, n_ref),
+    }
+
+
+def resamples(n: int, reps: int = 2000, seed: int = 20261224) -> list[list[int]]:
+    """Session indices for each bootstrap replicate; shared by every statistic."""
+    rng = random.Random(seed)
+    return [[rng.randrange(n) for _ in range(n)] for _ in range(reps)]
+
+
+def _interval(vals: list[float], reps: int) -> tuple[float | None, float | None]:
+    if len(vals) < reps // 2:
+        return (None, None)
+    vals.sort()
+    return (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])
+
+
+_FIELDS = ("notional", "fills", "hours", "pnl", "spread", "adv60", "inv", "ref_notional", "ref_pnl")
+
+
+def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float, ...]]:
+    """Per-session sums for ``name`` and its L3 reference (zeros where an agent is missing)."""
+    ref = f"{name.split('/', 1)[0]}/{L3}"
+    rows = []
+    for s in sessions:
+        ag = s.agents.get(pair, {})
+        a, r = ag.get(name), ag.get(ref)
+        if a is None:
+            rows.append((0.0,) * len(_FIELDS))
+            continue
+        rows.append(
+            (
+                float(a["notional_usd"]),
+                float(a["fills"]),
+                s.hours,
+                float(a["pnl_prefee_usd"]),
+                float(a["spread_usd"]),
+                float(a["adverse_usd"]["60"]),
+                float(a["inventory_usd"]),
+                float(r["notional_usd"]) if r is not None else 0.0,
+                float(r["pnl_prefee_usd"]) if r is not None else 0.0,
+            )
+        )
+    return rows
+
+
+def _stats(tot: Sequence[float]) -> dict[str, float | None]:
+    notional, fills, hours, pnl, spread, adv60, inv, rn, rp = tot
+    return {
+        "pnl_prefee_bps": _bps(pnl, notional),
+        "spread_bps": _bps(spread, notional),
+        "adverse_60s_bps": _bps(adv60, notional),
+        "inventory_bps": _bps(inv, notional),
+        "fills_per_hour": fills / hours if hours > 0 else None,
+        "fill_ratio": notional / rn if rn > 0 else None,
+        "pnl_gap_bps": _bps(pnl - rp, rn),
+    }
+
+
+def bootstrap_agent(
+    sessions: Sequence[Session], pair: str, name: str, idx: list[list[int]]
+) -> dict[str, tuple[float | None, float | None]]:
+    """Percentile 95% intervals of every statistic in ``_stats``; (None, None) if < 2 sessions."""
+    keys = list(_stats((1.0,) * len(_FIELDS)))
+    if len(sessions) < 2 or not idx:
+        return {k: (None, None) for k in keys}
+    rows = _rows(sessions, pair, name)
+    vals: dict[str, list[float]] = {k: [] for k in keys}
+    width = len(_FIELDS)
+    for sample in idx:
+        tot = [0.0] * width
+        for i in sample:
+            row = rows[i]
+            for j in range(width):
+                tot[j] += row[j]
+        for k, v in _stats(tot).items():
+            if v is not None:
+                vals[k].append(v)
+    return {k: _interval(vals[k], len(idx)) for k in keys}
+
+
+CI_KEYS = ("pnl_prefee_bps", "spread_bps", "adverse_60s_bps", "inventory_bps", "fills_per_hour")
+GAP_KEYS = ("fill_ratio", "pnl_gap_bps")
+
+
+def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    pairs = sorted({p for s in sessions for p in s.final.get("feed", {}).get("pairs", {})})
+    for pair in pairs:
+        checks = n_checks = 0.0
+        min_j = 1.0
+        events = backwards = 0
+        for s in sessions:
+            fp = s.final.get("feed", {}).get("pairs", {}).get(pair)
+            if fp is None:
+                continue
+            bc = fp.get("book_checks", {})
+            n = float(bc.get("n", 0))
+            n_checks += n
+            checks += n * float(bc.get("all_levels_qty_match", 0.0) if n else 0.0)
+            if n:
+                min_j = min(min_j, float(bc.get("min_order_id_jaccard", 1.0)))
+            seq = fp.get("sequencer", {})
+            events += int(seq.get("events", 0))
+            backwards += int(seq.get("ts_backwards", 0))
+        out[pair] = {
+            "book_checks": n_checks,
+            "all_levels_match_mean": checks / n_checks if n_checks else None,
+            "min_order_id_jaccard": min_j if n_checks else None,
+            "events": events,
+            "ts_backwards_frac": backwards / events if events else None,
+        }
+    return out
+
+
+def coverage(sessions: Sequence[Session], since_unix: float, until_unix: float) -> float | None:
+    span_h = (until_unix - since_unix) / 3600.0
+    return None if span_h <= 0 else sum(s.hours for s in sessions) / span_h
+
+
+def score(sessions: Sequence[Session], reps: int = 2000) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "sessions": len(sessions),
+        "complete_sessions": sum(s.complete for s in sessions),
+        "hours": sum(s.hours for s in sessions),
+        "commits": sorted({s.commit for s in sessions}),
+        "feed": feed_health(sessions),
+        "pairs": {},
+    }
+    idx = resamples(len(sessions), reps) if len(sessions) >= 2 else []
+    pairs = sorted({p for s in sessions for p in s.agents})
+    for pair in pairs:
+        names = sorted({n for s in sessions for n in s.agents.get(pair, {})})
+        po: dict[str, Any] = {}
+        for name in names:
+            m = agent_metrics(sessions, pair, name)
+            ci = bootstrap_agent(sessions, pair, name, idx)
+            m["ci95"] = {k: ci[k] for k in CI_KEYS}
+            if not name.endswith(f"/{L3}"):
+                m["vs_l3"] = {**gap_metrics(sessions, pair, name), "ci95": {k: ci[k] for k in GAP_KEYS}}
+            po[name] = m
+        out["pairs"][pair] = po
+    return out
+
+
+def load_all(paths: Iterable[str | Path]) -> list[Session]:
+    out = []
+    for p in paths:
+        s = load_session(p)
+        if s is not None:
+            out.append(s)
+    return out
