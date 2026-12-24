@@ -114,7 +114,7 @@ work; it applies the same question to a live crypto venue whose public feed is o
   measures). 38 are forward-test rules: the live client (gap line and new snapshot on a
   missed message, new chain per connection, stop hook), the missed-message chain, the scorer
   (bps, fees, paired-session gaps, each markout horizon, session selection, killed sessions,
-  the interval, feed pooling) and the grader (inclusive bounds, missing value, identity). 28 are the rules for market orders,
+  the interval, feed pooling) and the grader (inclusive bounds, missing value, identity). 29 are the rules for market orders,
   exchange-time order and refused messages (next item). 19 are phase 2 rules:
   the fair-value plug-in, the feature clock, the fit window, the scorer's comparison with
   the plain-mid twin, and the offline reader giving features the event order a session gets. 20 are recorder rules: each guard (battery, unknown power, closed lid,
