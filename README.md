@@ -63,7 +63,12 @@ accuracy or R² with error bars, the adverse-selection change in USD per fill, a
 the weeks. Feature and model choices are Savi's (DECISIONS.md D-17 to D-21). Built so far:
 the causal feature and label builder (`features.py`, tested for causality by rewriting the
 future) and the ridge and logistic baselines on a purged time split (`ml.py`); no model has
-been trained on real data yet.
+been trained on real data yet. Raw data for it is recorded on one laptop only (never
+published, see D-2) in a compact container, `compact.py`: about 8 bytes per order message
+against about 500 as JSON, with every message checked to decode back to the original before
+it is accepted (156,442 of 156,442 lines of a real 6-minute recording round-trip; replaying
+the compact file gives the same session output as replaying the raw one). The recorder stops
+on battery power, a closed lid, low disk or a full store and logs every gap (`store.py`).
 
 Related: [exchange-engine](https://github.com/Savi-Swar/exchange-engine) project 2 grades
 backtest fill simulators against Nasdaq ITCH's true queue. This repo does not repeat that

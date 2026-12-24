@@ -54,7 +54,18 @@ class RecordWriter:
 
 
 def read_records(path: str | Path) -> Iterator[dict[str, Any]]:
+    """Lines of a recording: plain JSONL, ``.zst`` JSONL, a compact ``.mmz`` file, or a
+    directory of them (read in name order, which is time order for the store's layout)."""
     path = Path(path)
+    if path.is_dir():
+        for p in sorted(x for x in path.rglob("*") if x.is_file() and x.suffix in (".mmz", ".zst", ".jsonl")):
+            yield from read_records(p)
+        return
+    if path.suffix == ".mmz":
+        from market_maker.compact import read_compact
+
+        yield from read_compact(path)
+        return
     with open(path, "rb") as f:
         if path.suffix == ".zst":
             reader = zstd.ZstdDecompressor().stream_reader(f, read_across_frames=True)

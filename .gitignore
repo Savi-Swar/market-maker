@@ -31,3 +31,5 @@ secrets*
 *.npz
 *.npy
 *.parquet
+.mm-data/
+*.mmz

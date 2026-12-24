@@ -42,6 +42,12 @@ sign-offs to Savi.
   recording, so nothing raw is published. REST limits: 400 requests a second, 10,000 per 10
   minutes; we make about 4 REST calls an hour per pair, plus up to 5 per reconnect. The WebSocket may send
   `bts:request_reconnect`; we reconnect and resync.
+- **Reading adopted 2026-12-24 (Control):** private recording for research, never
+  redistributed. For phase 2 the raw feed is recorded on Savi's Mac only (`market-maker
+  record`), in `~/Projects/.mm-data/`, outside every git repository: only while on AC power
+  with the lid open, at most 15 GB, and only while at least 20 GiB of disk stays free. It is
+  never uploaded, committed, put in an artifact or printed in a public log. If Bitstamp's
+  terms turn out to forbid even private recording, the store is deleted and phase 2 stops.
 - Savi: ______
 
 ### D-3 Host for the forward test: this repo's scheduled workflow (M)
@@ -204,6 +210,11 @@ sign-offs to Savi.
   A gap of at least the longest horizon (60 s) plus the longest feature window between windows;
   features use only events at or before the sample time; normalization fitted on training data
   only.
+- **Coverage (added 2026-12-24):** the Mac records only on AC power, so the data has gaps.
+  `market-maker coverage` reports hours recorded per UTC day and every gap with its cause
+  (battery, lid, sleep, disk, error). Rows never cross a gap (each span is its own segment),
+  and the held-out window is chosen as whole spans, so no test window straddles a gap. The
+  coverage table is published with the result.
 - Savi: ______
 
 ### D-21 Economic test (S)

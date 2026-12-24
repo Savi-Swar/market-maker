@@ -1,0 +1,363 @@
+"""Compact container (lossless by round-trip check) and the guarded local store."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from market_maker.compact import CompactWriter, canon, read_compact
+from market_maker.recorder import read_records
+from market_maker.store import GB, GIB, MARGIN_BYTES, Limits, Probes, Store, coverage_summary, record
+
+SEC = 1_000_000
+T0 = 1_798_000_000 * SEC
+
+
+def uuid_of(mts: int, seq: int, market: int, digit: int) -> str:
+    v = (mts << 64) | (seq << 48) | (market << 32) | (digit << 24) | 0xABCDEF
+    h = f"{v:032x}"
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+
+def make_feed(seed: int, n: int = 600) -> list[dict[str, Any]]:
+    """Recorder lines shaped like Bitstamp's: chained order events on two channels, trades,
+    a subscription reply, REST snapshots, gap markers."""
+    rng = random.Random(seed)
+    recs: list[dict[str, Any]] = [
+        {
+            "r": T0,
+            "c": "ws",
+            "m": json.dumps(
+                {"event": "bts:subscription_succeeded", "channel": "live_orders_btcusd", "data": {}}
+            ),
+        },
+        {
+            "r": T0 + 5,
+            "c": "rest",
+            "pair": "btcusd",
+            "m": json.dumps({"microtimestamp": str(T0), "bids": [["1.00", "2.0", "7"]], "asks": []}),
+        },
+    ]
+    last: dict[str, tuple[int, str]] = {}
+    seqs: dict[tuple[str, int], int] = {}
+    mts, oid, tid = T0, 10_000, 500
+    for _ in range(n):
+        mts += rng.choice([0, 0, 1, 250, 40_000])
+        r = mts + rng.randrange(90_000, 200_000)
+        pair, market, dec = rng.choice([("btcusd", 1, 8), ("ethusd", 18, 6)])
+        ch = f"live_orders_{pair}"
+        if rng.random() < 0.05:
+            tid += rng.randrange(1, 4)
+            amount = rng.randrange(1, 10**9)
+            price = rng.randrange(9_000_000, 9_900_000)
+            recs.append(
+                {
+                    "r": r,
+                    "c": "ws",
+                    "m": json.dumps(
+                        {
+                            "data": {
+                                "id": tid,
+                                "timestamp": str(mts // SEC),
+                                "amount": amount / 10**dec,
+                                "amount_str": f"{amount / 10**dec:.{dec}f}",
+                                "price": price // 100 if price % 100 == 0 else price / 100,
+                                "price_str": f"{price / 100:.2f}",
+                                "type": rng.randrange(2),
+                                "microtimestamp": str(mts),
+                                "buy_order_id": oid - rng.randrange(50),
+                                "sell_order_id": oid - rng.randrange(50),
+                            },
+                            "channel": f"live_trades_{pair}",
+                            "event": "trade",
+                        }
+                    ),
+                }
+            )
+            continue
+        oid += rng.randrange(1, 5)
+        this = oid if rng.random() < 0.5 else oid - rng.randrange(1, 3000)
+        amount = rng.choice([0, 10**dec, rng.randrange(1, 10**9)])
+        traded = rng.choice([0, 0, 0, rng.randrange(1, 10**6)])
+        price = rng.randrange(9_000_000, 9_900_000)
+        seq = seqs.get((ch, mts), -1) + 1
+        seqs[(ch, mts)] = seq
+        eid = uuid_of(mts, seq, market, rng.randrange(10))
+        pre = last.get(ch, (0, uuid_of(mts - 9, 0, market, 3)))[1]
+        if rng.random() < 0.01:
+            pre = uuid_of(mts - 5, 7, market, 1)  # a chain break: stored absolute, still lossless
+        last[ch] = (mts, eid)
+        amount_str = "0" if amount == 0 else f"{amount / 10**dec:.{dec}f}"
+        recs.append(
+            {
+                "r": r,
+                "c": "ws",
+                "m": json.dumps(
+                    {
+                        "data": {
+                            "id": this,
+                            "id_str": str(this),
+                            "order_type": rng.randrange(2),
+                            "order_subtype": rng.choice([0, 4, 5, 5, 5, 6]),
+                            "datetime": str(mts // SEC - rng.choice([0, 0, 1])),
+                            "microtimestamp": str(mts),
+                            "amount": int(float(amount_str))
+                            if float(amount_str).is_integer()
+                            else float(amount_str),
+                            "amount_str": amount_str,
+                            "amount_traded": "0" if traded == 0 else f"{traded / 10**dec:.{dec}f}",
+                            "amount_at_create": f"{(amount + traded) / 10**dec:.{dec}f}",
+                            "price": price // 100 if price % 100 == 0 else price / 100,
+                            "price_str": f"{price / 100:.2f}",
+                            "is_liquidation": False,
+                        },
+                        "channel": ch,
+                        "event": rng.choice(["order_created", "order_deleted", "order_changed"]),
+                        "event_id": eid,
+                        "pre_event_id": pre,
+                        "order_source": "orderbook",
+                    }
+                ),
+            }
+        )
+    recs.append({"r": mts + 300_000, "c": "gap", "pair": None, "m": "reconnect"})
+    recs.append(
+        {
+            "r": mts + 400_000,
+            "c": "check",
+            "pair": "ethusd",
+            "m": json.dumps({"microtimestamp": str(mts), "bids": [], "asks": []}),
+        }
+    )
+    recs.append({"r": mts + 500_000, "c": "gap", "pair": "btcusd", "m": "chain_break"})
+    return recs
+
+
+def same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a["c"] != "ws":
+        return a == b and list(a) == list(b)
+    return (
+        a["r"] == b["r"]
+        and b["c"] == "ws"
+        and set(a) == set(b)
+        and canon(json.loads(a["m"])) == canon(json.loads(b["m"]))
+    )
+
+
+def write_all(path: Path, recs: list[dict[str, Any]], **kw: int) -> CompactWriter:
+    w = CompactWriter(path, **kw)
+    for r in recs:
+        w.write(r)
+    w.close()
+    return w
+
+
+def test_round_trip_is_lossless_across_blocks(tmp_path: Path) -> None:
+    for seed in range(4):
+        recs = make_feed(seed)
+        w = write_all(tmp_path / f"a{seed}.mmz", recs, block_records=97)
+        back = list(read_records(tmp_path / f"a{seed}.mmz"))
+        assert len(back) == len(recs) and all(same(a, b) for a, b in zip(recs, back, strict=True))
+        assert w.stats["escapes"] == 0 and w.stats["orders"] > 400 and w.stats["trades"] > 5
+        raw = sum(len(json.dumps(r)) for r in recs)
+        assert w.bytes_written < raw / 8, (w.bytes_written, raw)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda m: m["data"].update(price_str="098.10"),  # leading zero: not canonical
+        lambda m: m["data"].update(amount=123.0),  # number disagrees with amount_str
+        lambda m: m["data"].update(id_str="x"),
+        lambda m: m.update(event_id=m["event_id"].upper()),
+        lambda m: m["data"].update(new_field=1),
+        lambda m: m["data"].pop("is_liquidation"),
+        lambda m: m["data"].update(order_subtype=-1),
+        lambda m: m["data"].update(order_type=2),
+        lambda m: m["data"].update(price_str="1e5"),
+    ],
+)
+def test_a_message_that_does_not_round_trip_is_kept_verbatim(tmp_path: Path, mutate: Any) -> None:
+    recs = make_feed(7, 40)
+    orders = [i for i, r in enumerate(recs) if r["c"] == "ws" and '"event": "order_' in r["m"]]
+    i = orders[len(orders) // 2]
+    msg = json.loads(recs[i]["m"])
+    mutate(msg)
+    recs[i] = {"r": recs[i]["r"], "c": "ws", "m": json.dumps(msg)}
+    w = write_all(tmp_path / "e.mmz", recs)
+    back = list(read_compact(tmp_path / "e.mmz"))
+    assert w.stats["escapes"] == 1
+    assert back[i] == recs[i]  # byte for byte
+    assert all(same(a, b) for a, b in zip(recs, back, strict=True))  # and the stream goes on
+
+
+def test_cut_off_file_reads_to_its_last_whole_block_and_files_are_write_once(tmp_path: Path) -> None:
+    recs = make_feed(3, 300)
+    p = tmp_path / "c.mmz"
+    write_all(p, recs, block_records=100)
+    data = p.read_bytes()
+    p.write_bytes(data[: len(data) - 7])
+    back = list(read_compact(p))
+    assert 0 < len(back) < len(recs) and len(back) % 100 == 0
+    assert all(same(a, b) for a, b in zip(recs, back, strict=False))
+    with pytest.raises(FileExistsError):
+        CompactWriter(p)
+    with pytest.raises(ValueError):
+        w = CompactWriter(tmp_path / "x.mmz")
+        w.write({"r": 1, "c": "ws", "m": "{}", "secret": 1})
+
+
+def test_directory_reads_files_in_name_order(tmp_path: Path) -> None:
+    recs = make_feed(5, 200)
+    half = len(recs) // 2
+    (tmp_path / "raw/2026/12/24").mkdir(parents=True)
+    write_all(tmp_path / "raw/2026/12/24/20261224T100000.mmz", recs[:half])
+    write_all(tmp_path / "raw/2026/12/24/20261224T110000.mmz", recs[half:])
+    back = list(read_records(tmp_path / "raw"))
+    assert len(back) == len(recs) and all(same(a, b) for a, b in zip(recs, back, strict=True))
+
+
+# ---- store ----------------------------------------------------------------------------------
+class Fake:
+    def __init__(self) -> None:
+        self.t = T0
+        self.power = "ac"
+        self.lid = False
+        self.free = 100 * GIB
+
+    def probes(self) -> Probes:
+        return Probes(
+            power=lambda: self.power,
+            lid_closed=lambda: self.lid,
+            free=lambda _p: self.free,
+            clock=lambda: self.t,
+        )
+
+
+def test_guards_block_in_order(tmp_path: Path) -> None:
+    f = Fake()
+    st = Store(tmp_path / "d", Limits(cap_bytes=1 * GB, min_free_bytes=20 * GIB), f.probes())
+    assert st.blocked() is None
+    f.power = "battery"
+    assert st.blocked() == "battery"
+    f.power = "unknown"
+    assert st.blocked() == "power_unknown"
+    assert Store(tmp_path / "d", Limits(allow_unknown_power=True), f.probes()).blocked() is None
+    f.power, f.lid = "ac", True
+    assert st.blocked() == "lid_closed"
+    f.lid, f.free = False, 20 * GIB - 1
+    assert st.blocked() == "disk_floor"
+    f.free = 20 * GIB
+    assert st.blocked() is None
+    assert (
+        st.blocked(used=1 * GB - MARGIN_BYTES) == "store_cap"
+        and st.blocked(used=1 * GB - MARGIN_BYTES - 1) is None
+    )
+
+
+def test_store_refuses_a_directory_inside_a_git_repository(tmp_path: Path) -> None:
+    (tmp_path / "repo/.git").mkdir(parents=True)
+    with pytest.raises(ValueError, match="inside the git repository"):
+        Store(tmp_path / "repo/data")
+
+
+def test_record_ends_spans_on_guards_and_logs_coverage(tmp_path: Path) -> None:
+    f = Fake()
+    st = Store(tmp_path / "d", Limits(), f.probes())
+    feed = [r for r in make_feed(9, 400) if r["c"] == "ws"]
+    script = iter(["battery", "sleep", "quit"])
+    done = {"quit": False}
+
+    async def fake_run(
+        pairs: list[str], on_record: Any, stop_at_us: int, check_s: float, stop: Any
+    ) -> dict[str, int]:
+        """Delivers lines one second apart until stop() says so, as live.run_live would."""
+        what = next(script)
+        for i, rec in enumerate(feed):
+            f.t += SEC
+            on_record({**rec, "r": f.t})
+            if what == "battery" and i == 100:
+                f.power = "battery"
+            if what == "sleep" and i == 50:
+                f.t += 3 * 3600 * SEC  # frozen for three hours
+            if what == "quit" and i == 120:
+                done["quit"] = True  # SIGTERM
+            if stop() or f.t >= stop_at_us:
+                break
+        return {"gaps": 1, "chain_breaks": 0}
+
+    async def go() -> dict[str, int]:
+        async def wake() -> None:  # the pause poll: power comes back
+            await asyncio.sleep(0.01)
+            f.power = "ac"
+            f.t += 600 * SEC
+
+        asyncio.get_running_loop().create_task(wake())
+        return await record(
+            st,
+            ["btcusd"],
+            T0 + 10 * 86400 * SEC,
+            fake_run,
+            guard_s=30,
+            pause_poll_s=0.02,
+            rotate_s=60,
+            should_quit=lambda: done["quit"],
+        )
+
+    totals = asyncio.run(go())
+    lines = list(st.coverage_lines())
+    spans = [x for x in lines if x["kind"] == "span"]
+    assert [s["reason"] for s in spans] == ["battery", "sleep", "quit"]
+    assert [x["reason"] for x in lines if x["kind"] == "pause"] == ["battery"]
+    assert totals["spans"] == 3 and totals["records"] == sum(s["records"] for s in spans)
+    # the battery span stopped within one guard period (30 s = 30 lines) of the power change
+    assert 101 < spans[0]["records"] <= 101 + 1 + 31
+    # the sleep span ends at its last line before the jump, not after it
+    assert spans[1]["end_us"] - spans[1]["start_us"] < 3 * 3600 * SEC
+    # rotation: one file per minute of lines, and every span starts with the gap marker
+    assert len(spans[0]["files"]) >= 2
+    for s in spans:
+        first = next(iter(read_records(st.root / s["files"][0])))
+        assert first["c"] == "gap" and first["m"] == "recorder_start"
+    assert sum(1 for _ in read_records(st.root / "raw")) == totals["records"]
+    assert st.used_bytes() == totals["bytes"]
+    cov = coverage_summary(lines)
+    assert (
+        len(cov["gaps"]) == 2
+        and cov["gaps"][0]["after"] == "battery"
+        and cov["gaps"][0]["paused_for"] == ["battery"]
+    )
+    assert cov["gaps"][1]["after"] == "sleep" and cov["gaps"][1]["hours"] >= 3.0
+    assert abs(cov["total_hours"] - sum(cov["hours_by_utc_day"].values())) < 1e-9
+
+
+def test_coverage_splits_hours_across_utc_days() -> None:
+    day = 86_400 * SEC
+    lines = [
+        {
+            "kind": "span",
+            "start_us": 10 * day - 3600 * SEC,
+            "end_us": 10 * day + 7200 * SEC,
+            "reason": "end",
+            "records": 5,
+            "bytes": 9,
+            "client": {"gaps": 2},
+        },
+        {
+            "kind": "span",
+            "start_us": 10 * day + 7200 * SEC,
+            "end_us": 10 * day + 10800 * SEC,
+            "reason": "end",
+            "records": 1,
+            "bytes": 1,
+            "client": {},
+        },
+    ]
+    cov = coverage_summary(lines)
+    assert cov["hours_by_utc_day"] == {"1970-01-10": 1.0, "1970-01-11": 3.0}
+    assert cov["gaps"] == [] and cov["longest_span_hours"] == 3.0 and cov["spans"][0]["reconnects"] == 2

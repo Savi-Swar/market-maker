@@ -142,6 +142,49 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_record(args: argparse.Namespace) -> int:
+    """Phase 2 raw recording into the local store, under the AC / lid / disk guards."""
+    import signal
+
+    from market_maker.live import run_live
+    from market_maker.store import GB, GIB, Limits, Store, record
+
+    store = Store(
+        Path(args.dir),
+        Limits(int(args.cap_gb * GB), int(args.min_free_gib * GIB), args.allow_unknown_power),
+    )
+    quit_flag = {"set": False}
+
+    async def go() -> dict[str, int]:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, lambda: quit_flag.update(set=True))
+        return await record(
+            store,
+            list(args.pairs),
+            now_us() + int(args.days * 86400e6),
+            run_live,
+            check_s=args.check_s,
+            rotate_s=args.rotate_min * 60,
+            should_quit=lambda: quit_flag["set"],
+        )
+
+    print(f"store {store.root}: {store.used_bytes() / GB:.2f} GB used, blocked now: {store.blocked()}")
+    totals = asyncio.run(go())
+    print(json.dumps({"totals": totals}))
+    return 0
+
+
+def cmd_coverage(args: argparse.Namespace) -> int:
+    from market_maker.store import Store, coverage_summary
+
+    store = Store(Path(args.dir))
+    out = coverage_summary(list(store.coverage_lines()))
+    out["store_bytes"] = store.used_bytes()
+    print(json.dumps(out, indent=1))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="market-maker", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -183,6 +226,19 @@ def main(argv: list[str] | None = None) -> int:
     bl.add_argument("--block-s", type=float, default=3600.0)
     bl.add_argument("--reps", type=int, default=1000)
     bl.set_defaults(fn=cmd_baseline)
+    rc = sub.add_parser("record", help="phase 2: record raw lines into the local store (guarded)")
+    rc.add_argument("--dir", default="~/Projects/.mm-data", help="outside every git repository")
+    rc.add_argument("--days", type=float, default=35.0)
+    rc.add_argument("--pairs", nargs="+", default=list(Config().pairs))
+    rc.add_argument("--cap-gb", type=float, default=15.0)
+    rc.add_argument("--min-free-gib", type=float, default=20.0)
+    rc.add_argument("--check-s", type=float, default=900.0)
+    rc.add_argument("--rotate-min", type=float, default=60.0)
+    rc.add_argument("--allow-unknown-power", action="store_true", help="hosts without pmset")
+    rc.set_defaults(fn=cmd_record)
+    cv = sub.add_parser("coverage", help="phase 2: hours recorded per day, gaps, spans (no market data)")
+    cv.add_argument("--dir", default="~/Projects/.mm-data")
+    cv.set_defaults(fn=cmd_coverage)
     args = ap.parse_args(argv)
     return int(args.fn(args))
 
