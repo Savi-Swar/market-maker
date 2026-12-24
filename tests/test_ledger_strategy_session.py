@@ -195,6 +195,63 @@ def test_book_check_waits_for_feed_messages_sent_before_the_snapshot(tmp_path: P
     assert got["n"] == 3 and got["exact"] == 3 and got["skipped"] == 0, got
 
 
+def test_book_check_counts_inexact_and_skipped_checks(tmp_path: Path) -> None:
+    """Three checks: one true, one whose snapshot differs from the feed at a single level
+    (every other measure still matches), one that arrives after the lagged book has passed
+    its time (it cannot be compared any more). Reported: 2 compared, 1 exact, 1 skipped."""
+    ex = run_flow(make_flow(11, n=3000), snap_after=30, check_after=(500, 1500, 2500))
+    recs = to_records(ex)
+    checks = [r for r in recs if r["c"] == "check"]
+    assert len(checks) == 3
+    wrong = json.loads(checks[1]["m"])
+    px, amount, oid = wrong["bids"][-1]
+    wrong["bids"][-1] = [px, f"{float(amount) + 1:.8f}", oid]
+    checks[1]["m"] = json.dumps(wrong)
+    # the first check's reply turns up at the very end, long after the lagged book passed it
+    recs.remove(checks[0])
+    recs.append({**checks[0], "r": int(recs[-1]["r"]) + 1})
+    raw = tmp_path / "checks.jsonl.zst"
+    w = RecordWriter(raw)
+    for r in recs:
+        w.write(r)
+    w.close()
+    out = tmp_path / "agg.jsonl"
+    assert main(["replay", str(raw), "--out", str(out), "--pairs", "btcusd", "--round-s", "5"]) == 0
+    final = [json.loads(x) for x in out.read_text().splitlines()][-2]
+    got = final["feed"]["pairs"]["btcusd"]["book_checks"]
+    assert (got["n"], got["exact"], got["skipped"]) == (2, 1, 1), got
+    assert 0.0 < got["all_levels_qty_match"] < 1.0 and got["order_id_jaccard"] == 1.0, got
+    assert got["best_match"] == 1.0, got
+
+
+def test_default_agents_carry_the_flags_their_names_promise() -> None:
+    """The session's agents come from ``make_agents``; an agent whose flags were wrong would
+    report another model's numbers under its own name."""
+    from market_maker.config import Config, make_agents
+
+    cfg = Config()
+    agents = {a.name: a for a in make_agents(cfg, "btcusd")}
+    assert len(agents) == 2 * (6 + 3 + 2)
+    lat = int(cfg.latency_ms * 1000)
+    for s in ("naive", "as"):
+        for m in cfg.models:
+            a = agents[f"{s}/{m}"]
+            assert (a.model.name, a.order_info, a.cross_passive, a.latency_us) == (m, True, True, lat)
+            assert a.full == (m == "l3") and a.strategy.name == s
+        a = agents[f"{s}/l3:aggr-only"]
+        assert (a.model.name, a.order_info, a.cross_passive, a.full) == ("l3", True, False, True)
+        a = agents[f"{s}/l3:queue-only"]
+        assert (a.model.name, a.order_info, a.cross_passive, a.full) == ("l3", False, True, False)
+        a = agents[f"{s}/l2_back:prints-only"]
+        assert (a.model.name, a.order_info, a.cross_passive, a.full) == ("l2_back", True, False, False)
+        for ms in cfg.latency_variants_ms:
+            a = agents[f"{s}/l3@{ms:g}ms"]
+            assert (a.model.name, a.full, a.cross_passive, a.latency_us) == ("l3", True, True, int(ms * 1000))
+            assert a.latency_us != lat
+    assert len({id(a.ledger) for a in agents.values()}) == len(agents)  # nothing shared
+    assert len({id(a.model) for a in agents.values()}) == len(agents)
+
+
 def test_session_output_holds_no_raw_market_data(
     replay_out: tuple[list[dict[str, object]], list[dict[str, object]]],
 ) -> None:

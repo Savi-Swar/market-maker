@@ -528,3 +528,70 @@ def test_feed_gap_withdraws_every_paper_order() -> None:
     a, eng = go(gap=True)
     assert filled(a) == 0 and eng.stats["gaps"] == 1
     assert a.orders == [] and a.live == {B: None, S: None}
+
+
+# ---- orders re-priced (never seen live: 0 in 244,010 creates; the rules are pinned anyway) ----
+def test_order_repriced_inside_its_own_timestamp_is_one_crossing() -> None:
+    """A 6-lot sell arrives at our bid and is re-priced, in the same microsecond, to another
+    price that still reaches us, then rests. It is one 6-lot order: nobody fills more than 6."""
+    ag, off, qo, po = with_variants()
+    everyone = [*ag.values(), off, qo, po]
+    for a in everyone:
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((97, 5, 1), asks=((102, 5, 900),)),
+            Add(T0 + 2, 5, S, 100, 6),
+            Change(T0 + 2, 5, S, 99, 6),
+            Add(T0 + 3, 6, B, 96, 1),
+        ],
+        everyone,
+    )
+    got = fills(ag)
+    assert got["l3"] == 6 and filled(qo) == 6, (got, filled(qo))
+    assert got["touch"] == 10 and all(got[m] == 6 for m in L2_MODELS if m != "touch"), got
+    assert filled(po) == 0
+
+
+def test_order_repriced_away_inside_its_own_timestamp_fills_nobody_without_order_information() -> None:
+    """The same sell, re-priced to above our bid before its microsecond ends: a level feed
+    never shows it at our price."""
+    ag, _, qo, po = with_variants()
+    blind = [*(ag[m] for m in L2_MODELS), qo, po]
+    for a in blind:
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((97, 5, 1), asks=((102, 5, 900),)),
+            Add(T0 + 2, 5, S, 100, 6),
+            Change(T0 + 2, 5, S, 101, 6),
+            Add(T0 + 3, 6, B, 96, 1),
+        ],
+        blind,
+    )
+    assert [filled(a) for a in blind] == [0] * len(blind)
+
+
+def test_resting_order_repriced_into_our_quote_is_an_incoming_order() -> None:
+    """A sell that has rested at 105 is moved down to our bid. A plain limit order takes our
+    quote; a maker-or-cancel one cannot (the type travels on the change message), though an
+    agent without order information sees it rest at our price and counts a fill."""
+    for sub, want_l3 in ((0, 6), (SUB_MOC, 0)):
+        ag, off, qo, po = with_variants()
+        everyone = [*ag.values(), off, qo, po]
+        for a in everyone:
+            place(a, B, 100, 10, active_ts=T0 + 1)
+        run(
+            [
+                book((97, 5, 1), asks=((102, 5, 900), (105, 6, 5))),
+                Add(T0 + 2, 7, B, 96, 1),
+                Change(T0 + 5, 5, S, 100, 6, sub),
+                Add(T0 + 6, 8, B, 95, 1),
+            ],
+            everyone,
+        )
+        got = fills(ag)
+        assert got["l3"] == want_l3, (sub, got)
+        assert ag["l3"].stats["crossings_refused"] == (1 if sub == SUB_MOC else 0)
+        assert filled(qo) == 6 and all(got[m] == 6 for m in L2_MODELS if m != "touch"), (sub, got)
+        assert filled(off) == 0 and filled(po) == 0
