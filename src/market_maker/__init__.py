@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -169,9 +170,25 @@ def cmd_record(args: argparse.Namespace) -> int:
             should_quit=lambda: quit_flag["set"],
         )
 
-    print(f"store {store.root}: {store.used_bytes() / GB:.2f} GB used, blocked now: {store.blocked()}")
-    totals = asyncio.run(go())
-    print(json.dumps({"totals": totals}))
+    pid_path = store.root / "recorder.pid"
+    if pid_path.exists():
+        try:
+            os.kill(int(pid_path.read_text().strip()), 0)
+        except (OSError, ValueError):
+            pass  # stale file from a recorder that is gone
+        else:
+            print(f"a recorder is already running on this store (pid file {pid_path})", file=sys.stderr)
+            return 2
+    pid_path.write_text(f"{os.getpid()}\n")
+    print(
+        f"store {store.root}: {store.used_bytes() / GB:.2f} GB used, blocked now: {store.blocked()}",
+        flush=True,
+    )
+    try:
+        totals = asyncio.run(go())
+    finally:
+        pid_path.unlink(missing_ok=True)
+    print(json.dumps({"totals": totals}), flush=True)
     return 0
 
 

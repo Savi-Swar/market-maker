@@ -361,3 +361,15 @@ def test_coverage_splits_hours_across_utc_days() -> None:
     cov = coverage_summary(lines)
     assert cov["hours_by_utc_day"] == {"1970-01-10": 1.0, "1970-01-11": 3.0}
     assert cov["gaps"] == [] and cov["longest_span_hours"] == 3.0 and cov["spans"][0]["reconnects"] == 2
+
+
+def test_record_command_refuses_a_second_recorder_on_one_store(tmp_path: Path) -> None:
+    import os
+
+    from market_maker import main
+
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "recorder.pid").write_text(f"{os.getpid()}\n")  # a live process holds the store
+    assert main(["record", "--dir", str(d), "--days", "0"]) == 2
+    assert not list((d / "raw").rglob("*.mmz"))
