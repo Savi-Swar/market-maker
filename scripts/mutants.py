@@ -17,6 +17,7 @@ from pathlib import Path
 
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
+SE = "src/market_maker/session.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
     (
@@ -137,6 +138,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "return self.order_info",
     ),
     ("gap withdraws paper orders", E, "                a.drop_all()\n", "                pass\n"),
+    (
+        "book check waits for the stream",
+        SE,
+        "self._run_checks(p, now - lag.lag_us)",
+        "self._run_checks(p, None)",
+    ),
     (
         "latency on submit",
         E,

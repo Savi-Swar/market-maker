@@ -446,11 +446,11 @@ def test_aggressor_remainder_needs_an_execution() -> None:
 
     whole = [Add(T0 + 2, 5, S, 99, 6, SUB_IOC), Delete(T0 + 2, 5, S, 99, 6)]
     assert l3_fill(whole) == 0
-    # the print is the evidence (the create already shows the size left, which then rests)
+    # the print is the evidence: the create already shows the size left, which then rests
     printed = [
         sell_print(T0 + 2, 100, 5, passive=1, aggr=5),
+        Add(T0 + 2, 5, S, 99, 6),  # crosses the bid at 100, which its print has just emptied
         Delete(T0 + 2, 1, B, 100, 0),
-        Add(T0 + 2, 5, S, 99, 6),
     ]
     assert l3_fill(printed) == 6
     # no print seen: the shrinking size is the evidence

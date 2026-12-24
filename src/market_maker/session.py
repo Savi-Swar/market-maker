@@ -128,6 +128,11 @@ class Session:
         self.seqs = {p: Sequencer() for p in cfg.pairs}
         self.lagged = {p: LaggedBook() for p in cfg.pairs}
         self.checks: dict[str, list[dict[str, float]]] = {p: [] for p in cfg.pairs}
+        # REST snapshots waiting until the lagged book reaches their exchange time. A reply
+        # can be handled before feed messages that were sent earlier (a busy host reads the
+        # two connections in any order), so the comparison waits for the stream.
+        self.pending_checks: dict[str, deque[Snapshot]] = {p: deque() for p in cfg.pairs}
+        self.checks_skipped: Counter[str] = Counter()  # the stream was unsynced at that time
         self.delay_hist: dict[str, list[int]] = {p: [0] * (len(DELAY_EDGES_MS) + 1) for p in cfg.pairs}
         self.feed: Counter[str] = Counter()
         self.first_r = 0
@@ -169,12 +174,7 @@ class Session:
         if rec["c"] == "check":
             pair = rec["pair"]
             if pair in self.engines:
-                snap = parse_snapshot(json.loads(rec["m"]), self.specs[pair])
-                book = self.lagged[pair].state_at(snap.ts)
-                if book is None:
-                    self.feed["checks_skipped"] += 1
-                else:
-                    self.checks[pair].append(compare_books(book, snap))
+                self.pending_checks[pair].append(parse_snapshot(json.loads(rec["m"]), self.specs[pair]))
             return
         pair, ev = parse_record(rec, self.specs)
         if ev is None:
@@ -189,13 +189,27 @@ class Session:
                 if isinstance(e, (Add, Change, Delete, Trade)):
                     d_ms = (r - e.ts) / 1000
                     self.delay_hist[p][bisect_right(DELAY_EDGES_MS, d_ms)] += 1
+                now = max(eng.ts, getattr(e, "ts", 0))
+                self._run_checks(p, now - lag.lag_us)
                 if not isinstance(e, Trade):
-                    lag.push(e, max(eng.ts, getattr(e, "ts", 0)))
+                    lag.push(e, now)
                 eng.on_event(e)
         if r >= self.next_round:
             self.write_round()
             while self.next_round <= r:
                 self.next_round += self.cfg.round_s * 1_000_000
+
+    def _run_checks(self, pair: str, upto: int | None) -> None:
+        """Compare the snapshots whose exchange time the lagged book is about to pass
+        (``upto``; None at the end of the session: all of them)."""
+        pending = self.pending_checks[pair]
+        while pending and (upto is None or pending[0].ts <= upto):
+            snap = pending.popleft()
+            book = self.lagged[pair].state_at(snap.ts)
+            if book is None:
+                self.checks_skipped[pair] += 1
+            else:
+                self.checks[pair].append(compare_books(book, snap))
 
     def feed_stats(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -211,6 +225,8 @@ class Session:
             agg["n"] = len(ch)
             if ch:
                 agg["min_order_id_jaccard"] = min(c["order_id_jaccard"] for c in ch)
+                agg["exact"] = sum(all(v == 1.0 for v in c.values()) for c in ch)
+            agg["skipped"] = self.checks_skipped[p]
             out["pairs"][p] = {
                 "sequencer": dict(self.seqs[p].stats),
                 "delay_hist": self.delay_hist[p],
@@ -231,8 +247,9 @@ class Session:
         return obj
 
     def close(self, reason: str = "end") -> dict[str, Any]:
-        for e in self.engines.values():
+        for p, e in self.engines.items():
             e.flush()
+            self._run_checks(p, None)
         obj = self.write_round("final", final=True)
         self._write({"kind": "end", "reason": reason, "ended_unix": time.time()})
         if self._out is not None:

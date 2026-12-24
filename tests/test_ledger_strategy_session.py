@@ -157,8 +157,42 @@ def test_session_output_structure(
     feed = final["feed"]
     assert isinstance(feed, dict)
     checks = feed["pairs"]["btcusd"]["book_checks"]
-    assert checks["n"] == 3
+    assert checks["n"] == 3 and checks["exact"] == 3 and checks["skipped"] == 0
     assert checks["all_levels_qty_match"] == 1.0 and checks["order_id_jaccard"] == 1.0
+
+
+def test_book_check_waits_for_feed_messages_sent_before_the_snapshot(tmp_path: Path) -> None:
+    """A busy host can handle the REST reply before feed messages that were sent earlier.
+    Here each reply is handled while 200 ms of earlier feed is still unread; the comparison
+    must wait for the stream to pass the snapshot's time, and then it is exact."""
+    ex = run_flow(make_flow(11, n=3000), snap_after=30, check_after=(500, 1500, 2500))
+    recs = to_records(ex)
+    early: list[dict[str, object]] = []
+    held = 0
+    checks = [r for r in recs if r["c"] == "check"]
+    for r in recs:
+        if r["c"] == "check":
+            continue
+        if r["c"] == "ws":
+            ts = int(json.loads(r["m"]).get("data", {}).get("microtimestamp", 0))
+            for c in list(checks):
+                snap_ts = int(json.loads(c["m"])["microtimestamp"])
+                if ts > snap_ts - 200_000:
+                    early.append({**c, "r": r["r"]})
+                    checks.remove(c)
+                    held += ts <= snap_ts
+        early.append(r)
+    assert not checks and held == 3  # every reply really does jump ahead of earlier feed
+    raw = tmp_path / "early.jsonl.zst"
+    w = RecordWriter(raw)
+    for r in early:
+        w.write(r)
+    w.close()
+    out = tmp_path / "agg.jsonl"
+    assert main(["replay", str(raw), "--out", str(out), "--pairs", "btcusd", "--round-s", "5"]) == 0
+    final = [json.loads(x) for x in out.read_text().splitlines()][-2]
+    got = final["feed"]["pairs"]["btcusd"]["book_checks"]
+    assert got["n"] == 3 and got["exact"] == 3 and got["skipped"] == 0, got
 
 
 def test_session_output_holds_no_raw_market_data(
