@@ -30,18 +30,33 @@ from websockets.exceptions import ConnectionClosed
 
 from market_maker.bitstamp import (
     PAIRS,
+    PARSE_ERRORS,
     REST_BOOK_URL,
     WS_URL,
     ChainCheck,
+    PairSpec,
     channel_pair,
+    parse_snapshot,
     parses,
     subscribe_messages,
 )
 from market_maker.recorder import now_us
 
 OnRecord = Callable[[dict[str, Any]], None]
+REST_RETRY_S = 2.0  # wait after the n-th failed fetch: n times this
 SYNC_WAITS_S = (3.0, 3.0, 6.0, 12.0, 24.0)  # cumulative 3, 6, 12, 24, 48 s after subscribing
 USER_AGENT = "market-maker-research/0.1 (paper trading study; public data only)"
+
+
+def book_parses(body: str, spec: PairSpec | None) -> bool:
+    """False for a REST body the snapshot parser refuses."""
+    if spec is None:
+        return True
+    try:
+        parse_snapshot(json.loads(body), spec)
+    except PARSE_ERRORS:
+        return False
+    return True
 
 
 async def fetch_book(client: httpx.AsyncClient, pair: str) -> str:
@@ -86,12 +101,16 @@ async def run_live(
             for attempt in range(5):
                 try:
                     body = await fetch_book(client, pair)
+                    if not book_parses(body, specs.get(pair)):
+                        # an error page with status 200, a cut-off body: a failed fetch, tried
+                        # again, and never recorded (the session would refuse it and end)
+                        raise httpx.DecodingError("REST body is not a book")
                     on_record({"r": now_us(), "c": kind, "pair": pair, "m": body})
                     stats["snapshots" if kind == "rest" else "checks"] += 1
                     return
                 except (httpx.HTTPError, OSError):
                     stats["rest_errors"] += 1
-                    await asyncio.sleep(2 * (attempt + 1))
+                    await asyncio.sleep(REST_RETRY_S * (attempt + 1))
 
         async def checker() -> None:
             while True:

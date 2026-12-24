@@ -181,6 +181,11 @@ sign-offs to Savi.
   event for `reorder_ms` (500) of arrival time and releases by exchange timestamp; an event
   that still misses its place is counted (`reorder.late`). On the three local recordings this lowered or left the counts of back-of-queue, proportional, touch and trade-through, raised pro-rata's, and moved L3 by under 2%.
   Simulated time is exchange time, so the hold delays no simulated decision.
+- **Inside one timestamp the prints go first.** The other order (order messages first) is
+  also defensible. A reviewer replayed a 4-minute recording both ways: order messages first
+  moved the notional of 10 of 44 agents, by at most +2.3% (ETH/USD touch; back of queue,
+  trade-through and queue-only about +1.1%; BTC/USD pro-rata -0.8%); the L3 agents did not
+  move. Minutes of development data, not a result.
 - **Alternative:** arrival order (`reorder_ms: 0`), which is what a naive consumer of the two
   channels gets; the gap it adds can be reported as a separate line.
 - Savi: ______

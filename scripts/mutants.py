@@ -792,6 +792,44 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "                        silent_s = 0.0\n                        text = raw",
         "                        text = raw",
     ),
+    # ---- third review (Verifier 2 on 66cf02c, 2026-12-24): feed rules no test held ----
+    (
+        "a refused message resets only its own pair",
+        SE,
+        "targets = list(self.engines) if (pair is None and isinstance(ev, Gap)) else [pair]",
+        "targets = list(self.engines) if ((pair is None or refused) and isinstance(ev, Gap)) else [pair]",
+    ),
+    (
+        "a refused message does not restart the chain",
+        SE,
+        "if isinstance(ev, Gap) and pair is None:",
+        "if isinstance(ev, Gap) and (pair is None or refused):",
+    ),
+    (
+        "a refused record that is not a pair message is raised",
+        SE,
+        "if pair is None or pair not in self.engines:\n                raise",
+        "if pair is None or pair not in self.engines:\n                return",
+    ),
+    (
+        "delay is measured at arrival, not at release",
+        SE,
+        "for ev, arrived in ro.release(r):\n                self._apply(p, ev, arrived)",
+        "for ev, arrived in ro.release(r):\n                self._apply(p, ev, arrived if r is None else r)",
+    ),
+    (
+        "snapshot reach-back is read from order messages, not prints",
+        SQR,
+        "first = next((e for e in self.buffer if not isinstance(e, Trade)), None)",
+        "first = self.buffer[0] if self.buffer else None",
+    ),
+    (
+        "live: a REST body that is not a book is not recorded",
+        LV,
+        "if not book_parses(body, specs.get(pair)):",
+        "if False:",
+    ),
+    ("live: REST retry wait is 2 s", LV, "REST_RETRY_S = 2.0", "REST_RETRY_S = 0.2"),
 ]
 
 

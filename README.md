@@ -94,8 +94,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 165 rules in a copy of
-  HEAD; the test suite fails for all 165. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 172 rules in a copy of
+  HEAD; the test suite fails for all 172. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -105,8 +105,9 @@ work; it applies the same question to a live crypto venue whose public feed is o
   session selection and its bounds, killed and failed sessions, every bootstrap statistic,
   the interval, feed pooling, one session per file and per start), the command line (each
   selection argument, the bands file's hash in the output) and the grader (inclusive bounds,
-  missing value, identity, every way a bands file can be malformed). 28 are the rules for
-  market orders, exchange-time order and refused messages (next item).
+  missing value, identity, every way a bands file can be malformed). 35 are the rules for
+  market orders, exchange-time order, refused messages, and what counts as a usable
+  snapshot (next item).
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
   not a result). Each now has a rule, tests and mutants.
   - *Prints arrive late.* Prints and order messages come on two channels. 1,613 of 5,540
