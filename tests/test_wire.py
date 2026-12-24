@@ -231,3 +231,6 @@ def test_chain_check_flags_a_missing_message_per_channel() -> None:
     c.reset()
     assert not c.broke(_chained(a, "e9", "e7"))  # new connection: no predecessor
     assert c.breaks[a] == 1
+    # a null predecessor in mid-stream (the venue restarted): the book must be rebuilt
+    assert c.broke({**_chained(a, "e10", "e9"), "pre_event_id": None})
+    assert c.breaks[a] == 2

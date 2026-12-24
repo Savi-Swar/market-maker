@@ -85,8 +85,10 @@ class ChainCheck:
     ``pre_event_id`` is the previous message's ``event_id`` (observed 2026-12-24: 156,121 of
     156,121 consecutive messages; not in Bitstamp's public docs). A message whose
     ``pre_event_id`` differs from the last ``event_id`` seen on its channel means something in
-    between was not delivered. The first message on a channel after ``reset`` has nothing to
-    compare with. Messages without the two fields (trades) are ignored.
+    between was not delivered. A null ``pre_event_id`` after the first message counts too:
+    the venue's page describes it as a restart that needs a full recovery (read through
+    excerpts, never observed). The first message on a channel after ``reset`` has nothing to
+    compare with. Messages without an ``event_id`` (trades) are ignored.
     """
 
     def __init__(self) -> None:
@@ -100,7 +102,7 @@ class ChainCheck:
 
     def broke(self, msg: dict[str, Any]) -> bool:
         eid, pre = msg.get("event_id"), msg.get("pre_event_id")
-        if not isinstance(eid, str) or not isinstance(pre, str):
+        if not isinstance(eid, str):
             return False
         ch = str(msg.get("channel", ""))
         last = self._last.get(ch)
