@@ -32,6 +32,13 @@ def test_parse_each_message_kind() -> None:
     assert add == Add(1_000, 7, Side.BID, 4974461, 272124)
     ch = parse_ws(order_msg("order_changed", 7, 1, 4974462, 100, 2_000), SPEC)
     assert ch == Change(2_000, 7, Side.ASK, 4974462, 100)
+    # the order type travels on created and changed messages (5 = maker-or-cancel)
+    assert parse_ws(order_msg("order_created", 7, 0, 4974461, 272124, 1_000, sub=5), SPEC) == Add(
+        1_000, 7, Side.BID, 4974461, 272124, 5
+    )
+    assert parse_ws(order_msg("order_changed", 7, 1, 4974462, 100, 2_000, sub=5), SPEC) == Change(
+        2_000, 7, Side.ASK, 4974462, 100, 5
+    )
     de = parse_ws(order_msg("order_deleted", 7, 1, 4974462, 55, 3_000), SPEC)
     assert de == Delete(3_000, 7, Side.ASK, 4974462, 55)
     tr = parse_ws(trade_msg(9, 4974461, 300, 1, 11, 12, 4_000), SPEC)

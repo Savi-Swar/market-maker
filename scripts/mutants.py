@@ -18,11 +18,12 @@ from pathlib import Path
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
 SE = "src/market_maker/session.py"
+C = "src/market_maker/config.py"
+W = "src/market_maker/bitstamp.py"
 FV = "src/market_maker/fairvalue.py"
 FE = "src/market_maker/features.py"
 ST = "src/market_maker/strategy.py"
 ML = "src/market_maker/ml.py"
-C = "src/market_maker/config.py"
 SC = "src/market_maker/score.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
@@ -128,7 +129,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "a level feed shows only orders that rest",
         E,
-        "self._pending.append((a, o, ev.oid))",
+        "self._pending[(id(a), id(o), ev.oid)] = (a, o, ev.oid)",
         "self._record(a, o, m.shared_rest(o, ev.qty), ts)",
     ),
     (
@@ -168,6 +169,46 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         E,
         "a.ledger.fill(Fill(ts, o.side, o.px, qty, self.mid2_ts, a.model.name))",
         "a.ledger.fill(Fill(ts, o.side, o.px, qty, self._mid2(), a.model.name))",
+    ),
+    # ---- second review (2026-12-24): agent flags, check counts, re-priced orders ----
+    ("queue-only agent reads order types", C, "order_info=False,", "order_info=True,"),
+    (
+        "prints-only agent fills on crossings",
+        C,
+        'MODELS["l2_back"](),\n                    ledger(),\n                    latency_us=int(cfg.latency_ms * 1000),\n                    cross_passive=False,',
+        'MODELS["l2_back"](),\n                    ledger(),\n                    latency_us=int(cfg.latency_ms * 1000),\n                    cross_passive=True,',
+    ),
+    (
+        "aggr-only agent fills on passive crossings",
+        C,
+        'f"{s}/l3:aggr-only",\n                    make_strategy(cfg, s, pair),\n                    MODELS["l3"](),\n                    ledger(),\n                    latency_us=int(cfg.latency_ms * 1000),\n                    cross_passive=False,',
+        'f"{s}/l3:aggr-only",\n                    make_strategy(cfg, s, pair),\n                    MODELS["l3"](),\n                    ledger(),\n                    latency_us=int(cfg.latency_ms * 1000),\n                    cross_passive=True,',
+    ),
+    ("an exact check matches on every measure", SE, "sum(all(v == 1.0", "sum(any(v == 1.0"),
+    ("skipped checks are counted", SE, "self.checks_skipped[pair] += 1", "pass"),
+    (
+        "re-priced order is one crossing",
+        E,
+        "self._pending[(id(a), id(o), ev.oid)] = (a, o, ev.oid)",
+        "self._pending[(id(a), id(o), len(self._pending))] = (a, o, ev.oid)",
+    ),
+    (
+        "resting order must still reach us",
+        E,
+        "if r is not None and o.state is OrderState.ACTIVE and reaches(o, r.side, r.px):",
+        "if r is not None and o.state is OrderState.ACTIVE:",
+    ),
+    (
+        "change message carries the order type",
+        W,
+        '_qty(data),\n            int(data.get("order_subtype", 0)),\n        )\n    if ev == "order_deleted":',
+        '_qty(data),\n            0,\n        )\n    if ev == "order_deleted":',
+    ),
+    (
+        "re-priced resting order is incoming",
+        E,
+        "incoming = isinstance(ev, Add) or (\n                isinstance(ev, Change) and old is not None and (old.px != ev.px or old.side != ev.side)\n            )",
+        "incoming = isinstance(ev, Add)",
     ),
     # ---- phase 2: fair value and its scorer comparison ----
     (

@@ -217,6 +217,7 @@ def test_config_adds_fair_value_agents_and_the_engine_feeds_the_sources(tmp_path
     fair = make_fair(cfg, "btcusd")
     assert list(fair) == ["micro", "linear"]
     assert list(make_fair(Config(pairs=("ethusd",), fair_values=("micro", "linear")), "ethusd")) == ["micro"]
+    assert list(make_fair(cfg, "ethusd")) == ["micro"]  # a model for one pair is not a model for another
     agents = make_agents(cfg, "btcusd", fair)
     names = [a.name for a in agents]
     assert names[-2:] == ["as:micro/l3", "as:linear/l3"]
