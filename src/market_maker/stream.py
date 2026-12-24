@@ -10,19 +10,73 @@ before the snapshot must be buffered and replayed on top of it. The sequencer:
   snapshot that is too old is refused and the sequencer keeps waiting (the client retries).
   A valid one is emitted, then the buffered events at or after its exchange time (the book
   applies them idempotently), and the sequencer goes LIVE;
-- ignores sync snapshots while LIVE;
+- ignores sync snapshots while LIVE, and drops an event older than the snapshot it is built
+  on that is delivered after it (the snapshot already holds it);
 - on a Gap, emits the Gap and goes back to SYNCING (the client fetches a new snapshot).
 
-Events are emitted in arrival order. Out-of-order exchange timestamps are passed through and
-counted, never reordered.
+The sequencer emits events in the order it is given them and counts out-of-order exchange
+timestamps. Putting the two channels of a pair back into exchange-time order is the job of
+``Reorder``, which the session runs in front of it.
 """
 
 from __future__ import annotations
 
+import heapq
 from collections import Counter
 from collections.abc import Iterator
 
-from market_maker.events import Event, Gap, Snapshot
+from market_maker.events import Add, Change, Delete, Event, Gap, Snapshot, Trade
+
+Market = Add | Change | Delete | Trade
+
+
+class Reorder:
+    """Puts one pair's order messages and prints back into exchange-time order.
+
+    The venue sends them on two channels, and a print often arrives after order messages with
+    a later exchange timestamp (first two recorded hours, 2026-12-24: 29% of BTC prints and
+    23% of ETH prints, by 8 ms at the median and 168 ms at most). A model that reads price
+    levels then sees the level shrink first and the print later, and counts the same
+    execution twice.
+
+    Each event is held until ``hold_us`` of arrival time has passed, then released smallest
+    exchange timestamp first. Inside one timestamp the prints go first (a print is the cause
+    of the order messages around it, and the venue delivers the two in either order), then
+    the order messages in arrival order. An event that arrives after a later one has left
+    is released when its own hold ends and counted as ``late``. ``hold_us`` of 0 passes
+    events through in arrival order.
+    """
+
+    def __init__(self, hold_us: int) -> None:
+        self.hold_us = hold_us
+        self._heap: list[tuple[int, int, int, int, Market]] = []
+        self._seq = 0
+        self._last_ts = 0
+        self._max_seq = -1
+        self.stats: Counter[str] = Counter()
+
+    def push(self, ev: Market, r: int) -> None:
+        """``r`` is the arrival time on the local clock, in microseconds."""
+        heapq.heappush(self._heap, (ev.ts, 0 if isinstance(ev, Trade) else 1, self._seq, r, ev))
+        self._seq += 1
+
+    def release(self, r: int | None) -> Iterator[tuple[Market, int]]:
+        """Events due at arrival time ``r`` (None: all of them), each with its own arrival time."""
+        while self._heap and (r is None or self._heap[0][3] + self.hold_us <= r):
+            ts, _, seq, arrived, ev = heapq.heappop(self._heap)
+            self.stats["events"] += 1
+            if ts < self._last_ts:
+                self.stats["late"] += 1  # its place in exchange time had already gone by
+            else:
+                self._last_ts = ts
+            if seq < self._max_seq:
+                self.stats["moved"] += 1  # released after an event that arrived later
+            else:
+                self._max_seq = seq
+            yield ev, arrived
+
+    def __len__(self) -> int:
+        return len(self._heap)
 
 
 class Sequencer:
@@ -31,6 +85,7 @@ class Sequencer:
         self.buffer: list[Event] = []
         self.max_buffer = max_buffer
         self.last_ts = 0
+        self.snap_ts = 0  # exchange time of the snapshot the stream is built on
         self.stats: Counter[str] = Counter()
 
     def push(self, ev: Event) -> Iterator[Event]:
@@ -55,6 +110,7 @@ class Sequencer:
             self.stats["buffer_replayed"] += len(kept)
             self.buffer.clear()
             self.live = True
+            self.snap_ts = ev.ts
             for e in kept:
                 yield from self._emit(e)
             return
@@ -62,6 +118,10 @@ class Sequencer:
             if len(self.buffer) >= self.max_buffer:
                 raise RuntimeError("sequencer buffer overflow while waiting for a snapshot")
             self.buffer.append(ev)
+            return
+        if ev.ts < self.snap_ts:
+            # sent before the snapshot was taken and delivered after it: already in the book
+            self.stats["stale_dropped"] += 1
             return
         yield from self._emit(ev)
 

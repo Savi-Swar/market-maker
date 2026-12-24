@@ -6,6 +6,7 @@ import json
 import math
 import random
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -389,3 +390,78 @@ def test_session_reports_chain_breaks_and_gap_reasons() -> None:
     assert feed["btcusd"]["gaps"] == {"chain_break": 1, "reconnect": 1}
     assert feed["ethusd"]["chain"] == {"checked": 0, "breaks": 0}
     assert feed["ethusd"]["gaps"] == {"reconnect": 1}
+
+
+def _replay_records(recs: list[dict[str, object]], reorder_ms: float = 500.0) -> tuple[Any, dict[str, Any]]:
+    from market_maker.config import Config
+    from market_maker.session import Session
+
+    s = Session(Config(pairs=("btcusd",), round_s=5, reorder_ms=reorder_ms), None)
+    for rec in recs:
+        s.feed_record(rec)
+    return s, s.close()
+
+
+def test_a_refused_message_resets_its_pair_instead_of_ending_the_session() -> None:
+    ex = run_flow(make_flow(11, n=1500), snap_after=30)
+    recs = to_records(ex)
+    clean, _ = _replay_records(recs)
+    assert clean.seqs["btcusd"].live and clean.feed_stats()["pairs"]["btcusd"]["parse_errors"] == 0
+    cut = 900
+    bad = json.loads(str(recs[cut]["m"]))
+    assert bad["event"].startswith("order_")
+    bad["event"] = "order_created"
+    bad["data"]["price_str"] = "49744.61063961"  # 8 decimals on a 2-decimal pair
+    broken = [*recs[:cut], {**recs[cut], "m": json.dumps(bad)}, *recs[cut + 1 :]]
+    s, final = _replay_records(broken)
+    feed = final["feed"]["pairs"]["btcusd"]
+    assert feed["parse_errors"] == 1 and feed["gaps"] == {}  # a gap line is the client's to write
+    # the pair started over: unsynced (a replay has no new snapshot), every paper order withdrawn
+    assert not s.seqs["btcusd"].live and feed["sequencer"]["gaps"] == 1
+    assert all(not a.orders for a in s.engines["btcusd"].agents)
+    assert all(a["identity_ok"] for a in final["pairs"]["btcusd"]["agents"].values())
+    # nothing after the refused message reached the engine
+    assert s.engines["btcusd"].stats["events"] < clean.engines["btcusd"].stats["events"]
+
+
+def test_session_counts_off_grid_delete_prices_and_keeps_going() -> None:
+    ex = run_flow(make_flow(11, n=1500), snap_after=30)
+    recs = to_records(ex)
+    _, clean_final = _replay_records(recs)
+    idx = next(
+        i for i, r in enumerate(recs) if i > 600 and r["c"] == "ws" and '"order_deleted"' in str(r["m"])
+    )
+    odd = json.loads(str(recs[idx]["m"]))
+    odd["data"]["price_str"] = odd["data"]["price_str"] + "063961"
+    s, final = _replay_records([*recs[:idx], {**recs[idx], "m": json.dumps(odd)}, *recs[idx + 1 :]])
+    feed = final["feed"]["pairs"]["btcusd"]
+    assert feed["off_grid_delete_prices"] == 1 and feed["parse_errors"] == 0 and s.seqs["btcusd"].live
+    # a deleted order's price is not used: the run is the same as without the odd price
+    assert final["pairs"] == clean_final["pairs"]
+    assert clean_final["feed"]["pairs"]["btcusd"]["off_grid_delete_prices"] == 0
+
+
+def test_session_reorders_late_prints_and_reports_them() -> None:
+    ex = run_flow(make_flow(11, n=1500), snap_after=30)
+    recs = to_records(ex)
+    _, in_order = _replay_records(recs)
+    base = in_order["feed"]["pairs"]["btcusd"]["reorder"]
+    assert base["events"] > 1000 and base["late"] == 0
+    # deliver every print 40 ms late, behind order messages with later exchange timestamps
+    late: list[dict[str, object]] = []
+    for r in recs:
+        if r["c"] == "ws" and '"live_trades_btcusd"' in str(r["m"]) and '"trade"' in str(r["m"]):
+            late.append({**r, "r": int(str(r["r"])) + 40_000})
+        else:
+            late.append(r)
+    late.sort(key=lambda r: int(str(r["r"])))  # stable: equal times keep their order
+    _, fixed = _replay_records(late)
+    moved = fixed["feed"]["pairs"]["btcusd"]["reorder"]
+    assert moved["moved"] > 0 and moved["late"] == 0
+    # with the buffer the late delivery changes nothing
+    assert fixed["pairs"] == in_order["pairs"]
+    # without it the level models count executions twice; the order-level model does not move
+    _, raw = _replay_records(late, reorder_ms=0.0)
+    a_fixed, a_raw = fixed["pairs"]["btcusd"]["agents"], raw["pairs"]["btcusd"]["agents"]
+    assert a_raw["naive/l2_back"]["fills"] > a_fixed["naive/l2_back"]["fills"]
+    assert raw["feed"]["pairs"]["btcusd"]["reorder"]["late"] > 0

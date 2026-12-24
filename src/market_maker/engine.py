@@ -248,7 +248,9 @@ class PairEngine:
             aggr = ev.buy_oid if ev.aggressor is Side.BID else ev.sell_oid
             self._printed.add(aggr)
             ag = self._aggr.get(aggr)
-            size = None if ag is None else ag.size
+            # A market buy by value is created with size 0: its size is not known, so its
+            # prints are not capped (they are its own executions and cannot exceed it).
+            size = None if ag is None or ag.size <= 0 else ag.size
             for a in self.agents:
                 m = a.model
                 for o in a.orders:
