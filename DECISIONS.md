@@ -167,3 +167,48 @@ sign-offs to Savi.
 - **Default:** each session starts flat, runs about 320 minutes, and marks any inventory left at
   the end at the mid (no simulated flattening cost). Inventory does not carry across sessions.
 - Savi: ______
+
+---
+
+## Phase 2: learned short-horizon fair value (added 2026-12-24 at Savi's direction via Control)
+
+### D-17 Prediction target (S)
+
+- **Proposed:** the sign and size of the mid-price change over 1 s, 10 s and 60 s after each
+  event-time sample, in bps; mid = (best bid + best ask) / 2 from the rebuilt L3 book.
+- **Alternatives:** microprice change; classify up/flat/down with a dead band; sample on a
+  clock (every 100 ms) instead of on events.
+- Savi: ______
+
+### D-18 Features (S)
+
+- **Proposed:** order-flow imbalance over several windows, top-of-book and depth imbalance,
+  queue depletion rate at the best levels, signed trade volume and count, spread, recent
+  volatility, time since the last best-price change. All computed causally from the L3 events.
+- **Alternatives:** raw top-10 book snapshots as model input (DeepLOB style), with no hand
+  features.
+- Savi: ______
+
+### D-19 Models (S)
+
+- **Proposed:** a linear (ridge) regression and a logistic classifier as baselines, against one
+  small sequence model: a DeepLOB-style CNN + LSTM on the last 100 book states, or a small
+  transformer. Both sized to train on a laptop or a free runner (no GPU spend).
+- Savi: ______
+
+### D-20 Data split and leakage rules (M)
+
+- **Proposed:** strict time split: a development window (train and validate, walk-forward
+  inside it) then a held-out window that is read once, after the phase 2 prediction is frozen.
+  A gap of at least the longest horizon (60 s) plus the longest feature window between windows;
+  features use only events at or before the sample time; normalization fitted on training data
+  only.
+- Savi: ______
+
+### D-21 Economic test (S)
+
+- **Proposed:** the same quoting strategy run twice in the forward test, once with the model's
+  fair value and once with the plain mid (and once with the microprice). The primary measure is
+  the adverse-selection component (60 s markout) in USD per fill, with a session bootstrap
+  interval; secondary: out-of-sample R² or accuracy per horizon, and weekly decay.
+- Savi: ______

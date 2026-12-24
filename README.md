@@ -34,7 +34,7 @@ maker with a clean adverse-selection breakdown is a valid result.
 - **Queue simulator.** A paper order joins the back of its price level. Under the L3 rule it
   fills only after every order that was ahead of it is gone, when a print hits an order that
   arrived after it, when an order crosses it while it is alone at the top, or when an
-  aggressive order sweeps through or ends with size left. Four L2 approximations run beside it
+  aggressive order sweeps through or ends with size left. Five L2 approximations run beside it
   on the same events: back of queue (cancels from behind), proportional cancels, fill on
   touch, pro-rata, and trade-through only.
 - **Attribution.** For each fill, `s q (M - p)` splits exactly into spread `s q (m - p)`,
@@ -47,6 +47,18 @@ maker with a clean adverse-selection breakdown is a valid result.
   off (DECISIONS.md).
 - **Forward test.** Prediction bands frozen and pushed before any scored data, a verifier pass
   on the scorer, a pin tag, then 2 to 4 weeks of live sessions scored once.
+
+### Phase 2 (planned): a learned short-horizon fair value
+
+The same recorded L3 feed trains a model of mid-price moves over 1 s, 10 s and 60 s from book
+and order-flow features (order-flow imbalance, queue depletion, trade signs). A linear or
+logistic baseline is compared with one small sequence model (DeepLOB-style CNN/LSTM or a small
+transformer), on a strict time split with no leakage across it; training uses the development
+window only. The measured question: plugged into the same quoting strategy as its fair value,
+does the model cut the adverse-selection component against the plain mid or the microprice? It
+is scored in the same forward test with its own frozen prediction. Reported: out-of-sample
+accuracy or R² with error bars, the adverse-selection change in USD per fill, and any decay over
+the weeks. Feature and model choices are Savi's (DECISIONS.md D-17 to D-21).
 
 Related: [exchange-engine](https://github.com/Savi-Swar/exchange-engine) project 2 grades
 backtest fill simulators against Nasdaq ITCH's true queue. This repo does not repeat that
@@ -62,6 +74,9 @@ work; it applies the same question to a live crypto venue whose public feed is o
   of 50 to 400 lots (the flow's orders are 1 to 60), the no-impact assumption breaks: L3
   misses 3 of 200 cases, with 35 lots of total error against 399 or more for every L2
   approximation. These counts are pinned by `test_truth_counts_match_readme`.
+- **Each fill rule is load-bearing.** `scripts/mutants.py` breaks each of 22 rules (queue
+  ahead, cancel timing, dedup, crossing, credit cap, remainder, latency, fill marking, each L2
+  model's own rule) in a copy of HEAD; the test suite fails for all 22.
 - **Book rebuild against the venue.** In a 6-minute live smoke run on 2026-12-24 (local, not a
   result), the rebuilt book equalled all 10 REST snapshots taken during the run: every level's
   size and every order id, compared at each snapshot's own exchange time.
@@ -90,7 +105,10 @@ delay histogram, book-check match rates). It never contains prices, order ids or
 ## Limits
 
 - **No impact.** Paper fills never remove liquidity from the real book, and other traders do
-  not react to our quotes. The synthetic test shows where this breaks (large orders).
+  not react to our quotes. This is why the L3 rule matches the true fills for small paper orders
+  (one lot is about one resting order's size) and not for large ones: an order big enough to
+  change what later traders do breaks the assumption, as the synthetic test shows (3 of 200
+  cases miss with 50 to 400 lot orders).
 - **Post-only crossings are unknowable.** An incoming order that would cross only our paper
   quote may have been post-only (rejected in reality) or a plain limit (a fill). The default
   counts it as a fill; an L3 sensitivity agent counts only aggressive orders.
