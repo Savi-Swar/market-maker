@@ -22,7 +22,7 @@ L2 approximations, and exact P&L attribution. Paper only: no real orders, ever.
 - `stream.py` Sequencer: buffers until a REST snapshot that reaches back to the first buffered event, then replays; drops an event older than its snapshot that arrives after it. `Reorder` (run by the session after the sequencer) holds events `Config.reorder_ms` (500) and releases them by exchange timestamp, prints first inside a timestamp (DECISIONS D-14).
 - `book.py` L3 book (FIFO levels, lazy heaps; aggressive orders held aside until their timestamp settles).
 - `queue.py` fill models + shared rules; `engine.py` runs many agents (strategy x model x latency) on one book; `ledger.py` exact attribution.
-- `score.py` pools session files (ratio of sums, bps of notional, gaps vs L3, session bootstrap CIs); CLI `market-maker score`.
+- `score.py` pools session files (ratio of sums, bps of notional, gaps vs L3, session bootstrap CIs); CLI `market-maker score` (rc 2 if no session is selected; a failed band is rc 0 and in the output). The output lists its `inputs` (file, sha256, commit, start), the `selection` arguments and, when graded, the bands file's sha256. `check_bands` refuses a malformed bands file (unknown key or kind, no bound, repeated id); the same file twice counts once; two files for one session, or two sessions in one file, raise. `complete` = final line written and end reason `end`.
 - `session.py` rounds of aggregate JSON (no prices, ids or levels) + lagged shadow book for REST checks; `config.py` defaults = DECISIONS.md.
 
 ## Rules not visible in the code
