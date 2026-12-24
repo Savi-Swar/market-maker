@@ -1,0 +1,204 @@
+"""Attribution, strategies, and the session end to end (CLI entry point)."""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from pathlib import Path
+
+import pytest
+
+from market_maker import main
+from market_maker.book import Book
+from market_maker.events import QTY_SCALE, Add, Side, Snapshot
+from market_maker.ledger import Fill, Ledger
+from market_maker.recorder import RecordWriter
+from market_maker.strategy import AvellanedaStoikov, EwmaVol, NaiveTouch
+from tests.synth import make_flow, run_flow, to_records
+
+S1 = 1_000_000
+
+
+# ---- ledger ----------------------------------------------------------------------------------
+def test_ledger_hand_example() -> None:
+    led = Ledger(2, fee_bps={"base": 30.0, "zero": 0.0})
+    led.advance(10 * S1, 20010)
+    led.fill(Fill(10 * S1, Side.BID, 10000, QTY_SCALE, 20010))  # buy 1 at 100.00, mid 100.05
+    led.advance(11 * S1, 20000)  # 1 s later mid 100.00
+    led.advance(20 * S1, 20030)  # 10 s later mid 100.15
+    snap = led.snapshot(30 * S1, 20020, final=True)  # end mid 100.10 (60 s markout clipped)
+    assert snap["spread_usd"] == pytest.approx(0.05)
+    assert snap["adverse_usd"]["1"] == pytest.approx(-0.05)
+    assert snap["adverse_usd"]["10"] == pytest.approx(0.10)
+    assert snap["adverse_usd"]["60"] == pytest.approx(0.05)  # clipped: marked at the end mid
+    assert snap["inventory_usd"] == pytest.approx(0.0)
+    assert snap["pnl_prefee_usd"] == pytest.approx(0.10)
+    assert snap["fees_usd"] == {"base": pytest.approx(0.30), "zero": 0.0}
+    assert snap["clipped_markouts"] == 1 and snap["identity_ok"]
+    assert snap["inv_abs_time"] == pytest.approx(10.0)  # 1 unit held from 10 s to 20 s
+
+
+def test_ledger_identity_and_total_on_random_fills() -> None:
+    rng = random.Random(3)
+    led = Ledger(2)
+    mid2 = 2_000_000
+    cash = 0.0
+    inv = 0
+    for i in range(5_000):
+        ts = i * 200_000
+        mid2 += rng.choice((-2, 0, 2))
+        led.advance(ts, mid2)
+        if rng.random() < 0.3:
+            side = Side(rng.randint(0, 1))
+            px = mid2 // 2 + rng.randint(-3, 3)
+            q = rng.randint(1, 5) * 100_000
+            led.fill(Fill(ts, side, px, q, mid2))
+            cash -= side.sign * q * px
+            inv += side.sign * q
+    snap = led.snapshot(5_000 * 200_000, mid2)
+    assert snap["identity_ok"]
+    total = (cash + inv * mid2 / 2) / 100 / QTY_SCALE  # independent mark-to-market
+    assert snap["pnl_prefee_usd"] == pytest.approx(total, abs=1e-9)
+    parts = snap["spread_usd"] + snap["adverse_usd"]["60"] + snap["inventory_usd"]
+    assert parts == pytest.approx(total, abs=1e-9)
+    assert (
+        led.snapshot(5_000 * 200_000, mid2)["pending_markouts"] == snap["pending_markouts"]
+    )  # no side effects
+
+
+# ---- strategies ------------------------------------------------------------------------------
+def touch_book(bid: int = 10000, ask: int = 10001) -> Book:
+    b = Book()
+    b.load(Snapshot(1, ((bid, 10**8, 1),), ((ask, 10**8, 2),)))
+    return b
+
+
+def test_naive_joins_touch_and_respects_the_cap() -> None:
+    s = NaiveTouch(lot=10, max_lots=2, tick=1)
+    q = s.quotes(0, touch_book(), inv=0)
+    assert q is not None and q.bid is not None and q.ask is not None
+    assert (q.bid.px, q.ask.px, q.bid.qty) == (10000, 10001, 10)
+    q = s.quotes(0, touch_book(), inv=20)
+    assert q is not None and q.bid is None and q.ask is not None
+    q = s.quotes(0, touch_book(), inv=-20)
+    assert q is not None and q.ask is None and q.bid is not None
+
+
+def test_ewma_vol() -> None:
+    v = EwmaVol(sample_us=S1, half_life_s=10, warmup=3)
+    for i in range(10):
+        v.update(i * S1, 20000)
+    assert v.ready and v.var == 0.0
+    v2 = EwmaVol(sample_us=S1, half_life_s=1e9, warmup=1)
+    mids = [20000, 20002, 20000, 20002, 20000]
+    for i, m in enumerate(mids):
+        v2.update(i * S1, m)
+    r = math.log(20002 / 20000) * 1e4
+    assert v2.var == pytest.approx(r * r, rel=1e-3)
+
+
+def test_avellaneda_stoikov_skew_spread_and_clamp() -> None:
+    s = AvellanedaStoikov(lot=10, max_lots=5, tick=1, gamma=0.1, k=1.0, tau_s=60)
+    s.vol.var, s.vol.n = 0.5, 1000
+    r0, h0 = s.offsets_bps(0)
+    assert r0 == 0 and h0 == pytest.approx((0.1 * 0.5 * 60 + 20 * math.log(1.1)) / 2)
+    r_long, _ = s.offsets_bps(2)
+    assert r_long == pytest.approx(-2 * 0.1 * 0.5 * 60)  # long: reservation below mid
+    b = touch_book(1_000_000, 1_000_002)  # mid 10000.01, 1 bp = 100 ticks
+    flat = s.quotes(0, b, inv=0)
+    long = s.quotes(0, b, inv=20)
+    assert flat is not None and long is not None
+    assert flat.bid is not None and flat.ask is not None and long.bid is not None and long.ask is not None
+    assert long.bid.px < flat.bid.px and long.ask.px < flat.ask.px
+    assert flat.bid.px < 1_000_002 and flat.ask.px > 1_000_000
+    tight = AvellanedaStoikov(lot=10, max_lots=5, tick=1, gamma=0.1, k=1e9, tau_s=1e-9)
+    tight.vol.var, tight.vol.n = 1e-9, 1000
+    q = tight.quotes(0, b, inv=0)
+    assert q is not None and q.bid is not None and q.ask is not None
+    assert q.bid.px <= 1_000_001 and q.ask.px >= 1_000_001  # never crosses the book
+    cold = AvellanedaStoikov(lot=10, max_lots=5, tick=1)
+    q = cold.quotes(0, b, inv=0)
+    assert q is not None and q.bid is None and q.ask is None  # not warmed up
+
+
+# ---- session end to end ----------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def replay_out(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    tmp = tmp_path_factory.mktemp("replay")
+    flow = make_flow(11, n=3000)
+    ex = run_flow(flow, snap_after=30, check_after=(500, 1500, 2500))
+    recs = to_records(ex)
+    raw = tmp / "fixture.jsonl.zst"
+    w = RecordWriter(raw)
+    for r in recs:
+        w.write(r)
+    w.close()
+    out = tmp / "agg.jsonl"
+    assert main(["replay", str(raw), "--out", str(out), "--pairs", "btcusd", "--round-s", "5"]) == 0
+    return [json.loads(x) for x in out.read_text().splitlines()], recs
+
+
+def test_session_output_structure(
+    replay_out: tuple[list[dict[str, object]], list[dict[str, object]]],
+) -> None:
+    lines, _ = replay_out
+    kinds = [x["kind"] for x in lines]
+    assert kinds[0] == "header" and kinds[-2:] == ["final", "end"] and kinds.count("round") >= 3
+    final = lines[-2]
+    pairs = final["pairs"]
+    assert isinstance(pairs, dict)
+    agents = pairs["btcusd"]["agents"]
+    assert len(agents) == 2 * (6 + 1 + 2)  # strategies x (models + aggressive-only + 2 latencies)
+    assert all(a["identity_ok"] for a in agents.values())
+    assert any(a["fills"] > 0 for a in agents.values())
+    feed = final["feed"]
+    assert isinstance(feed, dict)
+    checks = feed["pairs"]["btcusd"]["book_checks"]
+    assert checks["n"] == 3
+    assert checks["all_levels_qty_match"] == 1.0 and checks["order_id_jaccard"] == 1.0
+
+
+def test_session_output_holds_no_raw_market_data(
+    replay_out: tuple[list[dict[str, object]], list[dict[str, object]]],
+) -> None:
+    """No order id and no price from the input may appear anywhere in the public output."""
+    lines, recs = replay_out
+    text = "\n".join(json.dumps(x) for x in lines)
+    ids: set[str] = set()
+    prices: set[str] = set()
+    for r in recs:
+        if r["c"] != "ws":
+            continue
+        m = json.loads(str(r["m"]))
+        d = m.get("data") or {}
+        for k in ("id_str", "buy_order_id", "sell_order_id"):
+            if k in d:
+                ids.add(str(d[k]))
+        if "price_str" in d:
+            prices.add(d["price_str"])
+    assert ids and prices
+    leaked = [x for x in ids | prices if f'"{x}"' in text or f": {x}," in text or f":{x}," in text]
+    assert not leaked, leaked[:5]
+    for key in ('"mid"', '"price"', '"px"', '"bids"', '"asks"', '"oid"'):
+        assert key not in text
+
+
+def test_replay_is_deterministic(tmp_path: Path) -> None:
+    flow = make_flow(5, n=800)
+    recs = to_records(run_flow(flow, snap_after=30))
+    raw = tmp_path / "f.jsonl"
+    raw.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    outs = []
+    for i in range(2):
+        out = tmp_path / f"o{i}.jsonl"
+        main(["replay", str(raw), "--out", str(out), "--pairs", "btcusd"])
+        final = [json.loads(x) for x in out.read_text().splitlines()][-2]
+        outs.append(json.dumps(final["pairs"], sort_keys=True))
+    assert outs[0] == outs[1]
+
+
+def test_add_event_dataclass_is_hashable() -> None:
+    assert {Add(1, 2, Side.BID, 3, 4)} == {Add(1, 2, Side.BID, 3, 4)}
