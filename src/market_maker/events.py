@@ -19,6 +19,14 @@ QTY_DECIMALS = 8
 QTY_SCALE = 100_000_000  # 10**QTY_DECIMALS
 
 
+# Venue order subtypes (Bitstamp ``order_subtype``) that decide what an incoming order can do
+# to a resting quote. Every other value behaves like a plain limit order here.
+SUB_LIMIT = 0
+SUB_IOC = 4  # immediate-or-cancel: trades what it can at once, never rests
+SUB_MOC = 5  # maker-or-cancel (post-only): cancelled by the venue if it would trade at all
+SUB_FOK = 6  # fill-or-kill: trades in full at once or is cancelled
+
+
 class Side(IntEnum):
     BID = 0  # buy
     ASK = 1  # sell
@@ -40,6 +48,7 @@ class Add:
     side: Side
     px: int
     qty: int
+    sub: int = SUB_LIMIT
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +60,7 @@ class Change:
     side: Side
     px: int
     qty: int
+    sub: int = SUB_LIMIT
 
 
 @dataclass(frozen=True, slots=True)

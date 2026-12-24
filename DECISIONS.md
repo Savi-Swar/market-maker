@@ -145,12 +145,21 @@ sign-offs to Savi.
 
 ### D-13 Crossing orders that rest in the real book (M)
 
-- **Default:** an incoming order that crosses only our paper quote (it rests in the real book)
-  fills us, as a plain limit order would. An L3 sensitivity agent (`l3:aggr-only`) fills only
-  from orders that were aggressive in the real book, which is what would happen if every such
-  order were post-only.
-- **Why:** the feed cannot say whether an order was post-only; the default is the conservative
-  choice for a market maker (adverse fills are counted), and the variant bounds it.
+- **Default (changed 2026-12-24 after Verifier 2's review of PR 1):** the feed's
+  `order_subtype` decides. A maker-or-cancel order (5) never fills us: the venue cancels it if
+  it would trade. A fill-or-kill order (6) fills us only through its own prints. Every other
+  type that reaches our quote while we would be first trades with us, including an
+  immediate-or-cancel order (4) that found no real order. The aggressor-remainder rule needs
+  evidence the order traded (a print, or a size below its created size).
+- **What an L2 model sees:** a crossing order only if it rests when its timestamp ends, with
+  no type, so it counts a fill. `l3:queue-only` is exact queue position with that view;
+  `l2_back:prints-only` is an L2 model that counts no fill from the book crossing its quote;
+  `l3:aggr-only` fills only from orders that were aggressive in the real book.
+- **Why:** before this change the L3 model filled on orders the venue had refused (Verifier 2
+  measured 8% of naive L3 volume on BTC/USD and 7% on ETH/USD from never-traded orders, and
+  the remainder rule's volume was almost all from them). In a 6-minute recording 99% of the
+  orders that rested were maker-or-cancel, so the old default counted mostly fills that could
+  not have happened.
 - Savi: ______
 
 ### D-14 Fill models compared (M)
@@ -158,6 +167,7 @@ sign-offs to Savi.
 - **Default:** L3 exact (the truth), and five L2 approximations: back of queue with cancels
   assumed behind us, proportional cancels, fill on touch, pro-rata, trade-through only. Exact
   rules are in `src/market_maker/queue.py`; each has a test that fails if the rule changes.
+  Two more agents split the L2 error into queue position and order type (D-13).
 - Savi: ______
 
 ### D-15 Fees (M)

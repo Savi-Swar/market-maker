@@ -17,6 +17,7 @@ from pathlib import Path
 
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
+SE = "src/market_maker/session.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
     (
@@ -73,14 +74,76 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "if is_through(o, ev.px):\n                        q = m.shared_through(o, ev, size)",
         "if False:\n                        q = 0",
     ),
-    ("crossing strictly better", E, "and strictly_better(o, self.book.best(o.side))", ""),
     (
-        "aggressive cross L3 only",
+        "crossing strictly better",
         E,
-        "((aggressive and m.uses_ids) or (not aggressive and a.cross_passive))",
-        "(aggressive or a.cross_passive)",
+        "elif (aggressive or a.cross_passive) and strictly_better(o, self.book.best(o.side)):",
+        "elif aggressive or a.cross_passive:",
     ),
-    ("cross_passive switch", E, "(not aggressive and a.cross_passive)", "(not aggressive)"),
+    (
+        "crossing at the create needs order information",
+        E,
+        "if not a.full:\n                            if a.cross_passive:",
+        "if False:\n                            if a.cross_passive:",
+    ),
+    (
+        "cross_passive switch (order information)",
+        E,
+        "elif (aggressive or a.cross_passive) and strictly_better(o, self.book.best(o.side)):",
+        "elif strictly_better(o, self.book.best(o.side)):",
+    ),
+    (
+        "cross_passive switch (level feed)",
+        E,
+        "if a.cross_passive:\n                                # decided",
+        "if True:\n                                # decided",
+    ),
+    ("maker-or-cancel never takes", Q, "return sub not in (SUB_MOC, SUB_FOK)", "return sub != SUB_FOK"),
+    ("fill-or-kill only through prints", Q, "return sub not in (SUB_MOC, SUB_FOK)", "return sub != SUB_MOC"),
+    ("refused order type is not filled", E, "if taker:\n", "if True:\n"),
+    (
+        "remainder needs an execution",
+        E,
+        "if not (ag.rem < ag.size or oid in self._printed):",
+        "if False:",
+    ),
+    (
+        "a print is evidence of execution",
+        E,
+        "if not (ag.rem < ag.size or oid in self._printed):",
+        "if not (ag.rem < ag.size):",
+    ),
+    (
+        "a smaller size is evidence of execution",
+        E,
+        "if not (ag.rem < ag.size or oid in self._printed):",
+        "if not (oid in self._printed):",
+    ),
+    (
+        "a level feed shows only orders that rest",
+        E,
+        "self._pending.append((a, o, ev.oid))",
+        "self._record(a, o, m.shared_rest(o, ev.qty), ts)",
+    ),
+    (
+        "queue-only has no order information",
+        E,
+        "return self.model.uses_ids and self.order_info",
+        "return self.model.uses_ids",
+    ),
+    (
+        "order information is L3 only",
+        E,
+        "return self.model.uses_ids and self.order_info",
+        "return self.order_info",
+    ),
+    ("gap withdraws paper orders", E, "                a.drop_all()\n", "                pass\n"),
+    (
+        "book check waits for the stream",
+        SE,
+        "self._run_checks(p, now - lag.lag_us)",
+        "self._run_checks(p, None)",
+    ),
     (
         "latency on submit",
         E,

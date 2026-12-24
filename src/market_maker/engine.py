@@ -35,6 +35,7 @@ from market_maker.queue import (
     OrderState,
     PaperOrder,
     is_through,
+    may_take,
     reaches,
     strictly_better,
 )
@@ -51,14 +52,25 @@ class Agent:
     timer_us: int = 1_000_000
     min_requote_us: int = 100_000
     # Fill on an incoming order that crosses only our paper quote (it would rest in the real
-    # book). False: only orders that were aggressive in the real book can fill us this way.
+    # book). False: only orders that were aggressive in the real book can fill us this way;
+    # for an agent without order information, nothing but prints fills it.
     cross_passive: bool = True
+    # Use what only an order-level feed shows about incoming orders: their type, their size
+    # and their remainder. False (always the case for an L2 model): the agent sees a crossing
+    # order only if it rests, as a level feed would show it (``l3:queue-only`` keeps exact
+    # queue position and gives up the rest).
+    order_info: bool = True
     orders: list[PaperOrder] = field(default_factory=list)
     live: dict[Side, PaperOrder | None] = field(default_factory=lambda: {Side.BID: None, Side.ASK: None})
     last_action: dict[Side, int] = field(default_factory=lambda: {Side.BID: 0, Side.ASK: 0})
     next_timer: int = 0
     stats: Counter[str] = field(default_factory=Counter)
     _lid: int = 0
+
+    @property
+    def full(self) -> bool:
+        """Does this agent read incoming orders at order level (type, size, remainder)?"""
+        return self.model.uses_ids and self.order_info
 
     def submit(self, ts: int, side: Side, q: Quote) -> None:
         self._lid += 1
@@ -106,7 +118,12 @@ class PairEngine:
         self.last_mid2: int | None = None
         self.stats: Counter[str] = Counter()
         self._top: tuple[int | None, int | None] = (None, None)
-        self._aggr: dict[int, _Aggr] = {}  # aggressive orders seen at the current timestamp
+        # State of the current exchange timestamp, cleared when it ends:
+        self._aggr: dict[int, _Aggr] = {}  # aggressive orders
+        self._printed: set[int] = set()  # ids of orders that were the aggressor of a print
+        # (agent, paper order, incoming order id): crossings an agent without order
+        # information may be filled by, if the incoming order still rests at the end
+        self._pending: list[tuple[Agent, PaperOrder, int]] = []
 
     # ---------------------------------------------------------------------------------------
     def _mid2(self) -> int | None:
@@ -134,20 +151,38 @@ class PairEngine:
             for o in a.orders:
                 if o.state is OrderState.ACTIVE:
                     self._record(a, o, a.model.on_ts_end(o, self.ts, self.view), self.ts)
-        # L3 only: an aggressive order that reached our price and still had size left when its
-        # timestamp ended (an IOC remainder deleted, or a remainder that rests) had exhausted
-        # every real order up to its limit, so it would have reached us too.
+        # Order information only: an aggressive order that reached our price and still had
+        # size left when its timestamp ended (an IOC remainder deleted, or a remainder that
+        # rests) had exhausted every real order up to its limit, so it would have reached us
+        # too. That holds only for an order that did trade: one the venue refused (a
+        # maker-or-cancel order that would have crossed, a fill-or-kill order that could not
+        # fill) is created and deleted whole in one timestamp and took nothing.
         for oid, ag in self._aggr.items():
             if ag.rem <= 0:
                 continue
+            if not (ag.rem < ag.size or oid in self._printed):
+                self.stats["aggressors_refused"] += 1
+                continue
             for a in self.agents:
-                if not a.model.uses_ids:
+                if not a.full:
                     continue
                 for o in a.orders:
                     if o.state is OrderState.ACTIVE and reaches(o, ag.side, ag.px):
                         self._record(a, o, a.model.shared_remainder(o, oid, ag.rem, ag.size), self.ts)
         self.book.settle()
+        # Without order information a crossing order is seen only as a level feed shows it:
+        # if it rests when its timestamp ends (then no real order is left at its price or
+        # better on our side, so we would have been first). Its type is unknown: it fills.
+        for a, o, oid in self._pending:
+            r = self.book.orders.get(oid)
+            if r is not None and o.state is OrderState.ACTIVE and reaches(o, r.side, r.px):
+                self._record(a, o, a.model.shared_rest(o, r.qty), self.ts)
+        self._reset_ts_state()
+
+    def _reset_ts_state(self) -> None:
         self._aggr.clear()
+        self._printed.clear()
+        self._pending.clear()
 
     def flush(self) -> None:
         """End of input: close the last exchange timestamp (deferred fills, aggressors)."""
@@ -182,6 +217,7 @@ class PairEngine:
             self.synced = False
             for a in self.agents:
                 a.drop_all()
+            self._reset_ts_state()  # tidy only: every order those entries point at is gone
             return
         if isinstance(ev, Snapshot):
             self.book.load(ev)
@@ -209,6 +245,7 @@ class PairEngine:
             self.stats["trades"] += 1
             l2t = L2Trade(ev.ts, ev.px, ev.qty, ev.passive_side)
             aggr = ev.buy_oid if ev.aggressor is Side.BID else ev.sell_oid
+            self._printed.add(aggr)
             ag = self._aggr.get(aggr)
             size = None if ag is None else ag.size
             for a in self.agents:
@@ -234,6 +271,8 @@ class PairEngine:
             incoming = isinstance(ev, Add) or (
                 isinstance(ev, Change) and old is not None and (old.px != ev.px or old.side != ev.side)
             )
+            arrives = incoming and not isinstance(ev, Delete) and ev.qty > 0
+            taker = not isinstance(ev, Delete) and may_take(ev.sub)
             if isinstance(ev, Add) and ev.oid not in self.book.orders and self.book.crosses(ev.side, ev.px):
                 self._aggr[ev.oid] = _Aggr(ev.side, ev.px, ev.qty, ev.qty)
             elif ev.oid in self._aggr and not isinstance(ev, Add):
@@ -249,17 +288,16 @@ class PairEngine:
                 for o in a.orders:
                     if o.state is not OrderState.ACTIVE:
                         continue
-                    if (
-                        incoming
-                        # an L2 feed shows a crossing order only if it rests (a new level);
-                        # an aggressive one shows only as prints
-                        and ((aggressive and m.uses_ids) or (not aggressive and a.cross_passive))
-                        and not isinstance(ev, Delete)
-                        and ev.qty > 0
-                        and reaches(o, ev.side, ev.px)
-                        and strictly_better(o, self.book.best(o.side))
-                    ):
-                        self._record(a, o, m.shared_cross(o, ev.oid, ev.qty), ts)
+                    if arrives and reaches(o, ev.side, ev.px):
+                        if not a.full:
+                            if a.cross_passive:
+                                # decided when the timestamp ends: does the order rest?
+                                self._pending.append((a, o, ev.oid))
+                        elif (aggressive or a.cross_passive) and strictly_better(o, self.book.best(o.side)):
+                            if taker:
+                                self._record(a, o, m.shared_cross(o, ev.oid, ev.qty), ts)
+                            else:
+                                a.stats["crossings_refused"] += 1
                     if m.uses_ids and o.state is OrderState.ACTIVE:
                         m.on_order_event(o, ev, self.book)
             # 3. apply
@@ -336,6 +374,7 @@ class PairEngine:
             snap["model"] = a.model.name
             snap["latency_ms"] = a.latency_us / 1000
             snap["cross_passive"] = a.cross_passive
+            snap["order_info"] = a.order_info
             snap["orders"] = {k: v for k, v in a.stats.items() if not k.startswith("_")}
             snap["model_stats"] = dict(a.model.stats)
             out["agents"][a.name] = snap

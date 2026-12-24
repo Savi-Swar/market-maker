@@ -9,7 +9,7 @@ L2 approximations, and exact P&L attribution. Paper only: no real orders, ever.
 - All checks (run before every push; the pre-push hook runs it): `make check`
 - Lint / format: `uv run ruff check . && uv run ruff format --check .` (fix: `make fmt`)
 - Types: `uv run mypy` · Tests: `uv run pytest` · Frozen predictions: `uv run python scripts/check_frozen.py`
-- Mutant sweep over the fill rules (all must be killed): `uv run python -B scripts/mutants.py`
+- Mutant sweep over the fill rules (all must be killed; it mutates a copy of HEAD, so commit first): `uv run python -B scripts/mutants.py`
 - Hooks: `uv run pre-commit install && uv run pre-commit install --hook-type pre-push`
 - Live session: `uv run market-maker live --minutes 30 --out results/local/x.jsonl`
 - Local recording (never committed): `--record scratch/raw.jsonl.zst`; replay: `uv run market-maker replay <file> --out <out>`
@@ -34,4 +34,5 @@ L2 approximations, and exact P&L attribution. Paper only: no real orders, ever.
 - **Strategy choices are Savi's** (DECISIONS.md, marked S): propose, leave the `Savi:` line blank.
 - **Predictions in `prereg/` are frozen once pushed**: append a dated addendum, add a manifest line (path, bytes, sha256). No scored run before the prediction is pushed, the verifier has read the scorer, and the pin tag exists.
 - Feed facts learned live (2026-12-24): the REST book is ~0.6-1 s old when it arrives (sync waits 3 s); prints usually arrive before the aggressor's `order_created`; an aggressor's `order_changed` shows the execution price, not its limit; IOC remainders come as `order_deleted` with the remaining amount. Each `live_orders` message carries `event_id` and `pre_event_id`; on one channel `pre_event_id` is the previous message's `event_id` (156,121 of 156,121 in the smoke recording), so `ChainCheck` turns a mismatch into a gap + resync.
-- `tests/synth.py` is a price-time exchange in Bitstamp's wire format; `test_truth.py` pins README numbers.
+- Order types (`order_subtype`): 0 limit, 4 immediate-or-cancel, 5 maker-or-cancel, 6 fill-or-kill. 99% of resting orders are maker-or-cancel; a refused order and an immediate-or-cancel order that finds nothing both show as created + deleted whole in one microsecond with no print. `queue.may_take` and the engine's `Agent.full` hold the rules (DECISIONS D-13).
+- `tests/synth.py` is a price-time exchange in Bitstamp's wire format with those order types; `test_truth.py` compares fill sequences and pins README numbers.

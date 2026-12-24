@@ -13,14 +13,25 @@ Shared rules (the same for every model; applied by the engine, see ``shared_*`` 
 - **Crossing order.** An incoming opposite order whose price reaches ours, while our price is
   strictly better than the real book's best on our side (nobody would be ahead of us), would
   have traded with us first: we fill ``min(remaining, its size)``. This is the stale quote
-  being picked off. For a new order that rests in the real book (only our paper quote would
-  have crossed it) this applies to every model, since an L2 feed shows it as a new level
-  (``Agent.cross_passive``). For an aggressive order it applies to L3 only: an L2 feed shows
-  an aggressive order only through its prints, which the trade-through rule already reads.
-- **Aggressor remainder (L3 only).** An aggressive order whose limit reaches our price and
-  that ends its timestamp with size left (an IOC remainder deleted, or a remainder that rests)
-  exhausted every real order up to its limit, so it would have reached us:
-  ``min(remaining, its remainder)``. An L2 feed never shows that remainder.
+  being picked off. What an agent knows about the incoming order differs:
+
+  - *With order information* (the L3 model): decided when the order is created, by its venue
+    type (``may_take``). A maker-or-cancel order never fills us, the venue cancels it instead.
+    A fill-or-kill order fills us only through its prints. Any other type does, including an
+    immediate-or-cancel order that found no real order and is deleted in the same
+    microsecond. ``Agent.cross_passive = False`` limits this to orders that were aggressive
+    in the real book.
+  - *Without it* (every L2 model, and L3 with ``Agent.order_info = False``): a level feed
+    shows a crossing order only if it rests when its timestamp ends, and never its type, so
+    it fills ``min(remaining, resting size)`` (``shared_rest``). An aggressive order shows
+    only through its prints, which the trade-through rule already reads.
+    ``Agent.cross_passive = False`` turns this off: only prints fill.
+- **Aggressor remainder (order information only).** An aggressive order whose limit reaches
+  our price and that ends its timestamp with size left (an IOC remainder deleted, or a
+  remainder that rests) exhausted every real order up to its limit, so it would have reached
+  us: ``min(remaining, its remainder)``. This needs evidence that it traded: a print, or a
+  size below its created size. An order the venue refused (created and deleted whole in one
+  timestamp, no print) took nothing.
 - The volume one aggressive order gives us through these two rules never exceeds its size
   (``PaperOrder.credit``), whichever arrives first (prints often arrive before the create).
 - ``FillOnTouch`` fills the whole remaining order under both rules.
@@ -58,7 +69,7 @@ from enum import Enum
 from typing import Any, ClassVar
 
 from market_maker.book import Book
-from market_maker.events import Add, Change, Delete, Side, Trade
+from market_maker.events import SUB_FOK, SUB_MOC, Add, Change, Delete, Side, Trade
 
 
 class OrderState(Enum):
@@ -142,6 +153,16 @@ def would_cross(order: PaperOrder, best_other: int | None) -> bool:
     return order.px >= best_other if order.side is Side.BID else order.px <= best_other
 
 
+def may_take(sub: int) -> bool:
+    """Can an incoming order of this venue subtype trade with a quote of ours it reaches?
+
+    A maker-or-cancel order never trades: the venue cancels it instead. A fill-or-kill order
+    trades only if all of it can at once, which the feed cannot tell us for a book with our
+    quote added, so it fills us only through its own prints (the trade-through and queue rules).
+    """
+    return sub not in (SUB_MOC, SUB_FOK)
+
+
 class FillModel:
     name: ClassVar[str] = "base"
     uses_ids: ClassVar[bool] = False
@@ -176,6 +197,11 @@ class FillModel:
     def shared_cross(self, order: PaperOrder, oid: int, qty: int) -> int:
         self.stats["crossing_orders"] += 1
         return self._take(order, oid, qty, qty)
+
+    def shared_rest(self, order: PaperOrder, qty: int) -> int:
+        """Without order-level information: a crossing order counts once it rests."""
+        self.stats["crossing_orders"] += 1
+        return order.rem if self.fills_all else min(order.rem, qty)
 
     def shared_remainder(self, order: PaperOrder, oid: int, rem: int, size: int) -> int:
         """L3 only (needs the aggressive order's own events): see the engine's ``_close_ts``."""

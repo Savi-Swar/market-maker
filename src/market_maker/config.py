@@ -22,7 +22,9 @@ class Config:
     max_lots: int = 5
     latency_ms: float = 100.0  # order entry and cancel latency (D-6)
     latency_variants_ms: tuple[float, ...] = (10.0, 500.0)  # L3-only sensitivity agents
-    aggressive_only_variant: bool = True  # L3 agent that ignores passive crossings (D-8)
+    aggressive_only_variant: bool = True  # L3 agent that ignores passive crossings (D-13)
+    queue_only_variant: bool = True  # L3 queue position, an L2 feed's view of the rest (D-13)
+    prints_only_variant: bool = True  # L2 back-of-queue that fills from prints alone (D-13)
     horizons_s: tuple[int, ...] = (1, 10, 60)
     primary_horizon_s: int = 60  # the horizon the decomposition uses (D-7)
     fee_bps: dict[str, float] = field(default_factory=lambda: {"base": 30.0, "top": 0.0})
@@ -85,6 +87,28 @@ def make_agents(cfg: Config, pair: str) -> list[Agent]:
                     f"{s}/l3:aggr-only",
                     make_strategy(cfg, s, pair),
                     MODELS["l3"](),
+                    ledger(),
+                    latency_us=int(cfg.latency_ms * 1000),
+                    cross_passive=False,
+                )
+            )
+        if cfg.queue_only_variant:
+            agents.append(
+                Agent(
+                    f"{s}/l3:queue-only",
+                    make_strategy(cfg, s, pair),
+                    MODELS["l3"](),
+                    ledger(),
+                    latency_us=int(cfg.latency_ms * 1000),
+                    order_info=False,
+                )
+            )
+        if cfg.prints_only_variant:
+            agents.append(
+                Agent(
+                    f"{s}/l2_back:prints-only",
+                    make_strategy(cfg, s, pair),
+                    MODELS["l2_back"](),
                     ledger(),
                     latency_us=int(cfg.latency_ms * 1000),
                     cross_passive=False,
