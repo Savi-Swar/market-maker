@@ -154,6 +154,15 @@ sign-offs to Savi.
   the remainder rule's volume was almost all from them). In a 6-minute recording 99% of the
   orders that rested were maker-or-cancel, so the old default counted mostly fills that could
   not have happened.
+- **Market orders (added 2026-12-24, from the first two recorded hours):** subtypes 1 and 2
+  (and some of 20 and 24) are market orders. They are created and deleted inside one
+  microsecond and never rest. A sell is created at price 0 with its size, so the rules above
+  apply as written. A buy by value is created at 999999999.00 with size 0: its size is not
+  known, so its prints are not capped by it (they are its own executions), and it fills a
+  paper ask only through those prints. Its delete line carries its average execution price,
+  which is off the tick grid; a deleted order's price is never used, so it is rounded and
+  counted (`off_grid_delete_prices`). 36 such orders in 2.1 hours on the two pairs; one had
+  an off-grid delete price, and that one message ended both pilot sessions of 2026-12-24.
 - Savi: ______
 
 ### D-14 Fill models compared (M)
@@ -162,6 +171,18 @@ sign-offs to Savi.
   assumed behind us, proportional cancels, fill on touch, pro-rata, trade-through only. Exact
   rules are in `src/market_maker/queue.py`; each has a test that fails if the rule changes.
   Two more agents split the L2 error into queue position and order type (D-13).
+- **Event order (added 2026-12-24):** every model reads the feed in exchange-time order,
+  with the prints of a timestamp ahead of its order messages. The venue sends prints and
+  order messages on two channels, and in the first two recorded hours 29% of BTC/USD prints
+  and 23% of ETH/USD prints arrived after order messages with a later exchange timestamp
+  (median 8 ms late, at most 168 ms). In arrival order a level model sees the level shrink
+  first and the print later and counts one execution twice, which is an error of the wiring
+  and not of level data: an L2 feed carries the same timestamps. So the session holds each
+  event for `reorder_ms` (500) of arrival time and releases by exchange timestamp; an event
+  that still misses its place is counted (`reorder.late`). This is in the L2 models' favor.
+  Simulated time is exchange time, so the hold delays no simulated decision.
+- **Alternative:** arrival order (`reorder_ms: 0`), which is what a naive consumer of the two
+  channels gets; the gap it adds can be reported as a separate line.
 - Savi: ______
 
 ### D-15 Fees (M)
