@@ -129,7 +129,9 @@ class Book:
         if ev.oid in self.aggressors:
             self.anomalies["add_existing_aggressor"] += 1
             return
-        if ev.oid not in self.orders and ev.qty > 0 and self.crosses(ev.side, ev.px):
+        # (a market buy by value is created with size 0 at a price above every ask; its
+        # reports then give what is left, and it is deleted in the same timestamp)
+        if ev.oid not in self.orders and ev.qty >= 0 and self.crosses(ev.side, ev.px):
             self.aggressors[ev.oid] = Order(ev.oid, ev.side, ev.px, ev.qty)
             self.counts["aggressor_adds"] += 1
             return
@@ -146,6 +148,8 @@ class Book:
         self.ts = ev.ts
         ag = self.aggressors.get(ev.oid)
         if ag is not None:  # execution report of an aggressive order: size only
+            if ag.qty <= 0:  # a market order created without a size: only its delete ends it
+                return
             if ev.qty <= 0:
                 del self.aggressors[ev.oid]
             else:
@@ -184,6 +188,9 @@ class Book:
         if not self.aggressors:
             return
         for o in list(self.aggressors.values()):
+            if o.qty <= 0:  # a market order still open when its timestamp ends: nothing to rest
+                self.anomalies["aggressor_without_size"] += 1
+                continue
             if self.crosses(o.side, o.px):
                 self.anomalies["aggressor_rested_crossing"] += 1
             self.counts["aggressor_rested"] += 1

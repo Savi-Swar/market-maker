@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from market_maker.bitstamp import PAIRS, FeedError, parse_record, parse_snapshot, parse_ws
+from market_maker.bitstamp import PAIRS, FeedError, parse_record, parse_snapshot, parse_ws, parses
 from market_maker.book import Book
 from market_maker.events import Add, Change, Delete, Gap, Side, Snapshot, Trade, to_units
 from market_maker.recorder import RecordWriter, read_records
-from market_maker.stream import Sequencer
+from market_maker.stream import Reorder, Sequencer
 from tests.synth import order_msg, trade_msg
 
 SPEC = PAIRS["btcusd"]
@@ -122,6 +122,30 @@ def test_aggressive_add_is_held_aside_then_settled() -> None:
     b.settle()
     assert b.level_qty(Side.ASK, 99) == 3 and 5 not in b.orders
     b.check()
+
+
+def test_market_buy_without_a_size_is_held_aside_until_its_delete() -> None:
+    """Created with size 0 above every ask; its reports give what is left (once, live, a
+    report said 0 before the delete came). It never rests and none of its lines is an anomaly."""
+    for reports in ([70, 10], [70, 0]):
+        b = Book()
+        b.load(Snapshot(1, ((100, 5, 1),), ((101, 5, 2),)))
+        b.add(Add(10, 7, Side.BID, 99_999_999_900, 0, 1))
+        assert 7 in b.aggressors and 7 not in b.orders and b.best_bid() == 100
+        for left in reports:
+            b.change(Change(10, 7, Side.BID, 101, left, 1))
+            assert 7 in b.aggressors and b.best_bid() == 100
+        b.delete(Delete(10, 7, Side.BID, 101, reports[-1], False))
+        b.settle()
+        assert not b.aggressors and not b.anomalies and b.counts["aggressor_adds"] == 1
+        assert (b.best_bid(), b.best_ask()) == (100, 101)
+    # one still open when its timestamp ends has no size to rest with: dropped and counted
+    b = Book()
+    b.load(Snapshot(1, ((100, 5, 1),), ((101, 5, 2),)))
+    b.add(Add(10, 7, Side.BID, 99_999_999_900, 0, 1))
+    b.settle()
+    assert not b.aggressors and 7 not in b.orders and b.best_bid() == 100
+    assert dict(b.anomalies) == {"aggressor_without_size": 1}
 
 
 def test_book_matches_naive_model_under_random_ops() -> None:
@@ -241,3 +265,76 @@ def test_chain_check_flags_a_missing_message_per_channel() -> None:
     # a null predecessor in mid-stream (the venue restarted): the book must be rebuilt
     assert c.broke({**_chained(a, "e10", "e9"), "pre_event_id": None})
     assert c.breaks[a] == 2
+
+
+def test_market_order_lines_parse_and_an_off_grid_delete_price_is_rounded_and_flagged() -> None:
+    """A market buy as the venue sends it (seen live 2026-12-24): created with size 0 at
+    999999999.00, deleted with its average execution price, which is off the tick grid."""
+    made = order_msg("order_created", 7, 0, 99_999_999_900, 0, 1_000, sub=1)
+    assert made["data"]["price_str"] == "999999999.00" and made["data"]["amount_str"] == "0E-8"
+    made["data"]["amount_str"] = "0"
+    assert parse_ws(made, SPEC) == Add(1_000, 7, Side.BID, 99_999_999_900, 0, 1)
+    gone = order_msg("order_deleted", 7, 0, 153765, 100, 1_000, sub=1)
+    gone["data"]["price_str"] = "1537.65063961"
+    assert parse_ws(gone, SPEC) == Delete(1_000, 7, Side.BID, 153765, 100, False)
+    gone["data"]["price_str"] = "1537.655"  # half-way: to the even tick
+    assert parse_ws(gone, SPEC) == Delete(1_000, 7, Side.BID, 153766, 100, False)
+    gone["data"]["price_str"] = "1537.65"
+    ev = parse_ws(gone, SPEC)
+    assert ev == Delete(1_000, 7, Side.BID, 153765, 100) and isinstance(ev, Delete) and ev.px_exact
+    # a created or changed order's price is a book price: off the grid it is refused
+    for kind in ("order_created", "order_changed"):
+        bad = order_msg(kind, 8, 0, 153765, 100, 1_000)
+        bad["data"]["price_str"] = "1537.65063961"
+        with pytest.raises(ValueError):
+            parse_ws(bad, SPEC)
+        assert parses(bad, {"btcusd": SPEC}) is False
+        assert parses(bad, {"ethusd": SPEC}) is True  # not one of our channels
+    assert parses(gone, {"btcusd": SPEC}) and parses({"event": "bts:heartbeat"}, {"btcusd": SPEC})
+    missing = order_msg("order_created", 8, 0, 153765, 100, 1_000)
+    del missing["data"]["id_str"]
+    assert parses(missing, {"btcusd": SPEC}) is False
+
+
+def test_reorder_releases_in_exchange_time_after_the_hold() -> None:
+    ro = Reorder(hold_us=500)
+    a, b, c = Add(100, 1, Side.BID, 10, 1), Add(200, 2, Side.BID, 10, 1), Add(300, 3, Side.BID, 10, 1)
+    late_print = Trade(100, 9, 10, 1, Side.ASK, 1, 5)  # same exchange time as a, arrives after c
+    ro.push(a, 1_000)
+    ro.push(b, 1_010)
+    ro.push(c, 1_020)
+    assert list(ro.release(1_499)) == []  # nothing is 500 old yet
+    ro.push(late_print, 1_030)
+    # the print goes ahead of a (same exchange time), so all three wait until it is due at 1,530
+    assert list(ro.release(1_529)) == [] and len(ro) == 4
+    assert list(ro.release(1_530)) == [(late_print, 1_030), (a, 1_000), (b, 1_010), (c, 1_020)]
+    assert dict(ro.stats) == {"events": 4, "moved": 3}  # a, b and c left after a later arrival
+    # inside one exchange timestamp: prints first, then order messages in arrival order
+    ro = Reorder(hold_us=500)
+    same: list[Add | Trade] = [Add(100, i, Side.BID, 10, 1) for i in range(4)]
+    same.insert(2, Trade(100, 9, 10, 1, Side.ASK, 1, 5))
+    for i, e in enumerate(same):
+        ro.push(e, 1_000 + i)
+    assert [e for e, _ in ro.release(None)] == [same[2], same[0], same[1], same[3], same[4]]
+    # an earlier timestamp still goes before a later print
+    ro = Reorder(hold_us=500)
+    ro.push(Trade(200, 9, 10, 1, Side.ASK, 1, 5), 1_000)
+    ro.push(a, 1_001)
+    assert [e.ts for e, _ in ro.release(None)] == [100, 200]
+
+
+def test_reorder_counts_an_event_that_misses_the_hold_and_zero_hold_is_arrival_order() -> None:
+    ro = Reorder(hold_us=500)
+    b = Add(200, 2, Side.BID, 10, 1)
+    too_late = Trade(100, 9, 10, 1, Side.ASK, 1, 5)
+    ro.push(b, 1_000)
+    assert list(ro.release(1_500)) == [(b, 1_000)]
+    ro.push(too_late, 1_600)  # its place in exchange time has gone by
+    assert list(ro.release(2_100)) == [(too_late, 1_600)]
+    assert dict(ro.stats) == {"events": 2, "late": 1}
+    ro = Reorder(hold_us=0)
+    out = []
+    for r, e in ((1, b), (2, too_late)):
+        ro.push(e, r)
+        out += [x for x, _ in ro.release(r)]
+    assert out == [b, too_late] and ro.stats["late"] == 1 and "moved" not in ro.stats

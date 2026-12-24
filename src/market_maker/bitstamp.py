@@ -25,6 +25,7 @@ from market_maker.events import (
     Snapshot,
     Trade,
     to_units,
+    to_units_nearest,
 )
 
 WS_URL = "wss://ws.bitstamp.net"
@@ -41,6 +42,9 @@ class PairSpec:
 
     def px(self, s: str) -> int:
         return to_units(s, self.price_decimals)
+
+    def px_nearest(self, s: str) -> tuple[int, bool]:
+        return to_units_nearest(s, self.price_decimals)
 
     def to_float_px(self, px: int) -> float:
         return px / math.pow(10, self.price_decimals)
@@ -143,12 +147,17 @@ def parse_ws(msg: dict[str, Any], spec: PairSpec) -> Event | None:
             int(data.get("order_subtype", 0)),
         )
     if ev == "order_deleted":
+        # A market order's delete line carries its average execution price, which is off the
+        # tick grid (seen live 2026-12-24: 8 decimals on a 2-decimal pair). The price of a
+        # deleted order is never used, so it is rounded and flagged instead of refused.
+        px, exact = spec.px_nearest(str(data["price_str"]))
         return Delete(
             int(data["microtimestamp"]),
             int(data["id_str"]),
             Side(int(data["order_type"])),
-            spec.px(str(data["price_str"])),
+            px,
             _qty(data),
+            exact,
         )
     if ev == "trade":
         return Trade(
@@ -172,6 +181,22 @@ def parse_snapshot(book: dict[str, Any], spec: PairSpec) -> Snapshot:
         return tuple((spec.px(p), to_units(a, QTY_DECIMALS), int(oid)) for p, a, oid in side)
 
     return Snapshot(int(book["microtimestamp"]), rows(book["bids"]), rows(book["asks"]))
+
+
+# What the parser raises for a message it refuses (FeedError, a venue error, is not one of them).
+PARSE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)
+
+
+def parses(msg: dict[str, Any], specs: dict[str, PairSpec]) -> bool:
+    """False for a message on one of our channels that the parser refuses."""
+    pair = channel_pair(msg.get("channel", ""))
+    if pair is None or pair not in specs:
+        return True
+    try:
+        parse_ws(msg, specs[pair])
+    except PARSE_ERRORS:
+        return False
+    return True
 
 
 def parse_record(rec: dict[str, Any], specs: dict[str, PairSpec]) -> tuple[str | None, Event | None]:

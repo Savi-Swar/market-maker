@@ -95,30 +95,12 @@ def cmd_features(args: argparse.Namespace) -> int:
     """Phase 2 rows from a local recording; the output is market data and stays local."""
     import numpy as np
 
-    from market_maker.bitstamp import PAIRS, parse_record
-    from market_maker.events import Gap
-    from market_maker.features import FeatureBuilder, FeatureConfig, Row, feature_names, label_names
+    from market_maker.features import FeatureConfig, feature_names, label_names, rows_from_records
     from market_maker.ml import to_arrays
-    from market_maker.stream import Sequencer
 
     cfg = FeatureConfig(sample_us=int(args.sample_ms * 1000))
-    specs = {p: PAIRS[p] for p in args.pairs}
-    seqs = {p: Sequencer() for p in args.pairs}
-    builders = {p: FeatureBuilder(cfg) for p in args.pairs}
-    rows: dict[str, list[Row]] = {p: [] for p in args.pairs}
-    for rec in read_records(args.path):
-        if rec["c"] == "check":
-            continue
-        pair, ev = parse_record(rec, specs)
-        if ev is None:
-            continue
-        targets = list(specs) if (pair is None and isinstance(ev, Gap)) else [pair]
-        for p in targets:
-            if p is not None and p in seqs:
-                for e in seqs[p].push(ev):
-                    rows[p] += builders[p].push(e)
+    rows, stats = rows_from_records(read_records(args.path), args.pairs, cfg)
     for p in args.pairs:
-        rows[p] += builders[p].finish()
         x, y, ts, seg = to_arrays(rows[p])
         out = Path(args.out_dir) / f"{p}.npz"
         np.savez_compressed(
@@ -131,7 +113,7 @@ def cmd_features(args: argparse.Namespace) -> int:
             y_names=label_names(cfg),
             cfg=json.dumps(dataclasses.asdict(cfg)),
         )
-        print(f"{p}: {len(ts)} rows, {x.shape[1]} features, stats {builders[p].stats} -> {out.name}")
+        print(f"{p}: {len(ts)} rows, {x.shape[1]} features, stats {stats[p]} -> {out.name}")
     return 0
 
 

@@ -17,6 +17,7 @@ import math
 from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 from market_maker.book import Book
 from market_maker.events import QTY_SCALE, Add, Change, Delete, Event, Gap, Side, Snapshot, Trade
@@ -280,3 +281,24 @@ def build_rows(events: Iterable[Event], cfg: FeatureConfig | None = None) -> Ite
     for ev in events:
         yield from fb.push(ev)
     yield from fb.finish()
+
+
+def rows_from_records(
+    records: Iterable[dict[str, Any]], pairs: Iterable[str], cfg: FeatureConfig, hold_us: int | None = None
+) -> tuple[dict[str, list[Row]], dict[str, dict[str, int]]]:
+    """Rows per pair from recorder lines, read in the event order a session's engines get
+    (sequenced, then exchange-time order with the session's hold; DECISIONS D-14)."""
+    from market_maker.bitstamp import PAIRS
+    from market_maker.config import Config
+    from market_maker.stream import exchange_order
+
+    if hold_us is None:
+        hold_us = round(Config().reorder_ms * 1000)
+    specs = {p: PAIRS[p] for p in pairs}
+    builders = {p: FeatureBuilder(cfg) for p in specs}
+    rows: dict[str, list[Row]] = {p: [] for p in specs}
+    for p, e in exchange_order(records, specs, hold_us):
+        rows[p] += builders[p].push(e)
+    for p in specs:
+        rows[p] += builders[p].finish()
+    return rows, {p: dict(builders[p].stats) for p in specs}

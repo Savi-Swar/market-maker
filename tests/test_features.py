@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import random
 
+import pytest
+
 from market_maker.events import QTY_SCALE, Add, Change, Delete, Event, Gap, Side, Snapshot, Trade
 from market_maker.features import FeatureBuilder, FeatureConfig, build_rows, feature_names, label_names
 
@@ -118,3 +120,69 @@ def test_features_are_causal() -> None:
         assert shared, seed
         for t in shared:
             assert a[t] == b[t], (seed, t)
+
+
+def test_offline_stream_is_the_session_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`exchange_order` (features) and the session must feed the same events in the same
+    order, with late prints, a client gap and a message the parser refuses in the input."""
+    import json
+
+    from market_maker.bitstamp import PAIRS
+    from market_maker.config import Config
+    from market_maker.engine import PairEngine
+    from market_maker.session import Session
+    from market_maker.stream import exchange_order
+    from tests.synth import make_flow, run_flow, to_records
+
+    recs = to_records(run_flow(make_flow(11, n=1500), snap_after=30))
+    late = []
+    for r in recs:  # every print 40 ms late
+        is_print = r["c"] == "ws" and '"live_trades_btcusd"' in r["m"] and '"trade"' in r["m"]
+        late.append({**r, "r": r["r"] + 40_000} if is_print else r)
+    late.sort(key=lambda r: r["r"])
+    bad = json.loads(late[1300]["m"])
+    bad["event"], bad["data"]["price_str"] = "order_created", "1.23456"
+    bad["data"].setdefault("id_str", "1")
+    bad["data"].setdefault("order_type", 0)
+    late[1300] = {**late[1300], "m": json.dumps(bad)}
+    late.insert(1100, {"r": late[1100]["r"], "c": "gap", "pair": "btcusd", "m": "chain_break"})
+
+    seen: list[object] = []
+    real = PairEngine.on_event
+
+    def spy(self: PairEngine, ev: object) -> None:
+        seen.append(ev)
+        real(self, ev)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(PairEngine, "on_event", spy)
+    cfg = Config(pairs=("btcusd",), round_s=5)
+    s = Session(cfg, None)
+    for rec in late:
+        s.feed_record(rec)
+    s.close()
+    offline = [e for _, e in exchange_order(late, {"btcusd": PAIRS["btcusd"]}, round(cfg.reorder_ms * 1000))]
+    assert len(seen) > 500 and offline == seen
+    assert sum(isinstance(e, Gap) for e in seen) == 2  # the client's gap and the refused message
+
+
+def test_feature_rows_from_late_prints_are_the_rows_in_exchange_order() -> None:
+    """Rows built from a recording whose prints arrive 40 ms late are the rows of the same
+    recording in order: the reader goes through the session's reorder hold by default."""
+    from market_maker.features import rows_from_records
+    from tests.synth import make_flow, run_flow, to_records
+
+    cfg = FeatureConfig(
+        sample_us=5_000, windows_us=(20_000, 100_000), horizons_us=(10_000, 50_000), depth_n=2
+    )
+    recs = to_records(run_flow(make_flow(11, n=1500), snap_after=30))
+    late = []
+    for r in recs:
+        is_print = r["c"] == "ws" and '"live_trades_btcusd"' in r["m"] and '"trade"' in r["m"]
+        late.append({**r, "r": r["r"] + 40_000} if is_print else r)
+    late.sort(key=lambda r: r["r"])
+    assert late != recs
+    in_order, _ = rows_from_records(recs, ["btcusd"], cfg)
+    fixed, _ = rows_from_records(late, ["btcusd"], cfg)
+    assert len(in_order["btcusd"]) > 50 and fixed == in_order
+    arrival, _ = rows_from_records(late, ["btcusd"], cfg, hold_us=0)
+    assert arrival != in_order

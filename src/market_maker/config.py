@@ -43,6 +43,9 @@ class Config:
     seq_models: dict[str, str] = field(default_factory=dict)  # pair -> path of a SeqSpec
     seq_horizon_s: int = 10  # which of the sequence model's outputs centres the quotes
     round_s: int = 600
+    # how long an event is held so prints and order messages can be put in exchange-time
+    # order (D-14); 0 = arrival order
+    reorder_ms: float = 500.0
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
