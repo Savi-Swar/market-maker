@@ -303,6 +303,7 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
         checks = n_checks = 0.0
         min_j = 1.0
         events = backwards = chain_checked = chain_breaks = 0
+        held = moved = late = refused = off_grid = 0
         gaps: dict[str, int] = {}
         for s in sessions:
             fp = s.final.get("feed", {}).get("pairs", {}).get(pair)
@@ -320,6 +321,12 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
             chain = fp.get("chain", {})
             chain_checked += int(chain.get("checked", 0))
             chain_breaks += int(chain.get("breaks", 0))
+            ro = fp.get("reorder", {})
+            held += int(ro.get("events", 0))
+            moved += int(ro.get("moved", 0))
+            late += int(ro.get("late", 0))
+            refused += int(fp.get("parse_errors", 0))
+            off_grid += int(fp.get("off_grid_delete_prices", 0))
             for reason, n in fp.get("gaps", {}).items():
                 gaps[reason] = gaps.get(reason, 0) + int(n)
         out[pair] = {
@@ -331,6 +338,13 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
             "chain_checked": chain_checked,
             "chain_breaks": chain_breaks,
             "chain_breaks_per_million": 1e6 * chain_breaks / chain_checked if chain_checked else None,
+            # exchange-time ordering (DECISIONS D-14): events released after a later arrival,
+            # and events that still missed their place after the hold
+            "reordered_frac": moved / held if held else None,
+            "out_of_order": late,
+            "out_of_order_per_million": 1e6 * late / held if held else None,
+            "parse_errors": refused,
+            "off_grid_delete_prices": off_grid,
             "gaps": gaps,
         }
     return out

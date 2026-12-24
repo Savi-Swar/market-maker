@@ -135,10 +135,11 @@ def test_offline_stream_is_the_session_stream(monkeypatch: pytest.MonkeyPatch) -
     from tests.synth import make_flow, run_flow, to_records
 
     recs = to_records(run_flow(make_flow(11, n=1500), snap_after=30))
-    late = []
-    for r in recs:  # every print 40 ms late
+    late, n_prints = [], 0
+    for r in recs:  # every print 40 ms late, every fifth one 700 ms: past the 500 ms hold
         is_print = r["c"] == "ws" and '"live_trades_btcusd"' in r["m"] and '"trade"' in r["m"]
-        late.append({**r, "r": r["r"] + 40_000} if is_print else r)
+        n_prints += is_print
+        late.append({**r, "r": r["r"] + (700_000 if n_prints % 5 == 0 else 40_000)} if is_print else r)
     late.sort(key=lambda r: r["r"])
     bad = json.loads(late[1300]["m"])
     bad["event"], bad["data"]["price_str"] = "order_created", "1.23456"
@@ -162,6 +163,7 @@ def test_offline_stream_is_the_session_stream(monkeypatch: pytest.MonkeyPatch) -
     s.close()
     offline = [e for _, e in exchange_order(late, {"btcusd": PAIRS["btcusd"]}, round(cfg.reorder_ms * 1000))]
     assert len(seen) > 500 and offline == seen
+    assert s.reorder["btcusd"].stats["late"] > 0  # some events did miss their place, in both
     assert sum(isinstance(e, Gap) for e in seen) == 2  # the client's gap and the refused message
 
 
