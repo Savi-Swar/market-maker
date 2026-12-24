@@ -94,18 +94,19 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 172 rules in a copy of
-  HEAD; the test suite fails for all 172. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 186 rules in a copy of
+  HEAD; the test suite fails for all 186. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
-  measures). 88 are forward-test rules: the live client (gap line and new snapshot on a
+  measures). 102 are forward-test rules: the live client (gap line and new snapshot on a
   missed message, new chain per connection, stop hook, the 60 s silence rule), the
   missed-message chain, the scorer (bps, fees, paired-session gaps, each markout horizon,
-  session selection and its bounds, killed and failed sessions, every bootstrap statistic,
-  the interval, feed pooling, one session per file and per start), the command line (each
-  selection argument, the bands file's hash in the output) and the grader (inclusive bounds,
-  missing value, identity, every way a bands file can be malformed). 35 are the rules for
+  session selection and its bounds, live sessions only, killed and failed sessions, every
+  bootstrap statistic, the interval, feed pooling, one session per file and per start,
+  coverage cut at the window), the command line (each selection argument, the bands file's
+  hash in the output) and the grader (inclusive bounds, missing value, identity, every way
+  a bands file can be malformed, a claim on something that is not a number). 35 are the rules for
   market orders, exchange-time order, refused messages, and what counts as a usable
   snapshot (next item).
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
@@ -114,9 +115,12 @@ work; it applies the same question to a live crypto venue whose public feed is o
     BTC/USD prints (29.1%) and 386 of 1,662 ETH/USD prints (23.2%) arrived after order
     messages with a later exchange timestamp: 8 to 9 ms late at the median, 168 ms at most.
     In arrival order a level model sees the level shrink, then the print, and counts one
-    execution twice (in the test, 3 lots where 1 traded); the order-level model matches the
-    print to the order it hit and barely moves (1,604 to 1,599 fills on BTC/USD in those
-    hours). The session now holds events 500 ms and
+    execution twice (in the test, 3 lots where 1 traded). The order-level model matches the
+    print to the order it hit, so it does not count twice, but its fills still depend on the
+    order of events: in those hours the touch-joining strategy at L3 went from 1,604 to
+    1,599 fills on BTC/USD and 855 to 849 on ETH/USD, and the Avellaneda-Stoikov one from
+    209 to 248 and 154 to 156. On a reviewer's 40-minute recording: touch-joining 307 to 303
+    and 136 to 131, Avellaneda-Stoikov on ETH/USD 59 to 47. The session now holds events 500 ms and
     feeds every model in exchange-time order, prints first inside a timestamp. Replayed
     through the fixed code, the same hours give no event out of place (0 of 3,474,193), no
     book anomaly, and 16 of 16 book checks exact; in arrival order 29,100 events are out of
@@ -153,12 +157,17 @@ work; it applies the same question to a live crypto venue whose public feed is o
     to 851, prints only 122 and 44. The counts above are the same two recordings through the
     fixed code in exchange-time order; the fixed code run in arrival order gives the old
     counts again, number for number.
-  - The change is small and not in one direction. Back of queue, proportional, touch and
-    trade-through fell or stayed (BTC/USD, second recording: 569, 577, 635, 561 to 566, 570,
-    625, 559); pro-rata rose (239 to 265 and 762 to 832 on BTC/USD); L3 went from 214 to
-    210 on one pair of one recording. As a ratio to L3 the five L2 models went from 2.6-4.7
-    to 2.6-5.2 times (BTC/USD) and stayed at 6.8-7.9 times (ETH/USD) on the first
-    recording, and from 2.6-3.6 to 2.7-4.0 and 8.1-8.3 to 8.1-8.4 on the second.
+  - On these two recordings the change is small and has no fixed direction. BTC/USD, second
+    recording: back of queue, proportional, touch and trade-through went from 569, 577, 635,
+    561 to 566, 570, 625, 559; pro-rata rose (239 to 265 and 762 to 832 on BTC/USD); L3 went
+    from 214 to 210 on one pair of one recording. Exact queue position without order types
+    was read again too: 143 and 267 both ways on the first recording, 573 and 824 to 570 and
+    825 on the second. As a ratio to L3 the five L2 models went from 2.6-4.7 to 2.6-5.2
+    times (BTC/USD) and stayed at 6.8-7.9 times (ETH/USD) on the first recording, and from
+    2.6-3.6 to 2.7-4.0 and 8.1-8.3 to 8.1-8.4 on the second.
+  - Other recordings move differently, so none of this is a rule: on the 2.1 recorded hours
+    proportional, touch and trade-through rose slightly on ETH/USD, and on a reviewer's 40
+    minutes proportional rose on BTC/USD and pro-rata fell on ETH/USD.
 - **Book rebuild against the venue.** The rebuilt book is compared with later REST snapshots
   at each snapshot's own exchange time: every level's size and every order id. In two live
   runs of this code on 2026-12-24 (local, not results) it was equal in 80 of 80 checks: 10

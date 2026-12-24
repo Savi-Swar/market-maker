@@ -54,6 +54,12 @@ class Session:
     def started_unix(self) -> float:
         return float(self.header.get("started_unix", 0.0))
 
+    @property
+    def mode(self) -> str | None:
+        """``live`` for a session on the feed, ``replay`` for one run over a recording."""
+        m = self.header.get("mode")
+        return m if isinstance(m, str) else None
+
 
 def load_session(path: str | Path) -> Session | None:
     """Returns None for a file with no header or no round (nothing to score).
@@ -75,6 +81,8 @@ def load_session(path: str | Path) -> Session | None:
             obj = json.loads(line)
         except json.JSONDecodeError:
             break  # a torn last line from a killed job
+        if not isinstance(obj, dict):
+            raise ValueError(f"{path}: a line that is not a JSON object")
         kind = obj.get("kind")
         if kind == "header":
             if header is not None:
@@ -101,10 +109,15 @@ def select(
     since_unix: float | None = None,
     until_unix: float | None = None,
     min_hours: float = 0.0,
+    mode: str | None = None,
 ) -> list[Session]:
+    """``mode`` keeps only sessions whose header says so: a replay of a recording made inside
+    the window has its own start time and bytes, and would otherwise count as one more session."""
     out = []
     for s in sessions:
         if commit is not None and s.commit != commit:
+            continue
+        if mode is not None and s.mode != mode:
             continue
         if since_unix is not None and s.started_unix < since_unix:
             continue
@@ -329,10 +342,17 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
 
 
 def coverage(sessions: Sequence[Session], since_unix: float, until_unix: float) -> float | None:
-    """Session hours as a share of the window's hours (reported by the CLI when both ends
-    of the window are given)."""
-    span_h = (until_unix - since_unix) / 3600.0
-    return None if span_h <= 0 else sum(s.hours for s in sessions) / span_h
+    """Session time inside the window as a share of the window (reported by the CLI when
+    both ends of the window are given). A session that starts inside the window and runs
+    past its end counts only up to the end."""
+    span_s = until_unix - since_unix
+    if span_s <= 0:
+        return None
+    inside = 0.0
+    for s in sessions:
+        a, b = s.started_unix, s.started_unix + s.hours * 3600.0
+        inside += max(0.0, min(b, until_unix) - max(a, since_unix))
+    return inside / span_s
 
 
 def score(sessions: Sequence[Session], reps: int = 2000) -> dict[str, Any]:
@@ -346,6 +366,7 @@ def score(sessions: Sequence[Session], reps: int = 2000) -> dict[str, Any]:
                 "file": Path(s.path).name,
                 "sha256": s.sha256,
                 "commit": s.commit,
+                "mode": s.mode,
                 "started_unix": s.started_unix,
                 "hours": s.hours,
                 "complete": s.complete,
@@ -414,8 +435,17 @@ def _lookup(out: dict[str, Any], claim: dict[str, Any]) -> float | None:
     if a is None:
         return None
     node: Any = a.get("vs_l3", {}) if claim.get("vs_l3") else a
-    v = node.get(claim["metric"])
-    return None if v is None else float(v)
+    return _number(node.get(claim["metric"]), claim)
+
+
+def _number(v: Any, claim: dict[str, Any]) -> float | None:
+    """The output's value for a claim. A claim that names a block (``ci95``, the feed's
+    ``gaps``) or a flag has no number to compare with a bound: an error of the bands file."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"bands: claim {claim['id']}: {claim['metric']} is not a number in the output")
+    return float(v)
 
 
 _CLAIM_KEYS = {
@@ -486,8 +516,7 @@ def grade(out: dict[str, Any], bands: dict[str, Any]) -> dict[str, Any]:
             ok = None if val is None else bool(val)
         else:
             if kind == "feed":
-                v = out.get("feed", {}).get(c["pair"], {}).get(c["metric"])
-                val = None if v is None else float(v)
+                val = _number(out.get("feed", {}).get(c["pair"], {}).get(c["metric"]), c)
             else:
                 val = _lookup(out, c)
             if val is None:

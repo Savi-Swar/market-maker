@@ -830,6 +830,56 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "if False:",
     ),
     ("live: REST retry wait is 2 s", LV, "REST_RETRY_S = 2.0", "REST_RETRY_S = 0.2"),
+    # ---- Verifier 2's notes on 4b5c898 (2026-12-24) ----
+    ("scorer: select by mode", SC, "if mode is not None and s.mode != mode:", "if False:"),
+    (
+        "scorer: a header without a mode is not a live session",
+        SC,
+        "return m if isinstance(m, str) else None",
+        'return m if isinstance(m, str) else "live"',
+    ),
+    ("scorer: inputs name the mode", SC, '"mode": s.mode,', '"mode": None,'),
+    (
+        "cli: --mode reaches the selection",
+        CL,
+        'mode=None if args.mode == "any" else args.mode,',
+        "mode=None,",
+    ),
+    ("cli: only live sessions by default", CL, 'default="live",', 'default="any",'),
+    ("cli: the output names the mode asked for", CL, '"mode": args.mode,', '"mode": None,'),
+    (
+        "bands: an empty id is no id",
+        SC,
+        "if not isinstance(cid, str) or not cid:",
+        "if not isinstance(cid, str):",
+    ),
+    (
+        "grader: a claim on a block names the claim",
+        SC,
+        "if isinstance(v, bool) or not isinstance(v, (int, float)):\n        raise ValueError",
+        "if False:\n        raise ValueError",
+    ),
+    (
+        "grader: a flag is not a number",
+        SC,
+        "if isinstance(v, bool) or not isinstance(v, (int, float)):",
+        "if not isinstance(v, (int, float)):",
+    ),
+    (
+        "grader: a feed claim on a block names the claim",
+        SC,
+        '_number(out.get("feed", {}).get(c["pair"], {}).get(c["metric"]), c)',
+        '(lambda v: None if v is None else float(v))(out.get("feed", {}).get(c["pair"], {}).get(c["metric"]))',
+    ),
+    (
+        "scorer: a line that is not an object is refused",
+        SC,
+        "if not isinstance(obj, dict):\n            raise ValueError",
+        "if not isinstance(obj, dict):\n            continue  # ValueError",
+    ),
+    ("coverage: a session is cut at the window's end", SC, "min(b, until_unix)", "b"),
+    ("coverage: a session is cut at the window's start", SC, "max(a, since_unix)", "a"),
+    ("coverage: an empty window has none", SC, "if span_s <= 0:", "if span_s < 0:"),
 ]
 
 

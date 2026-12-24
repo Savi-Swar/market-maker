@@ -54,6 +54,7 @@ def write_session(
     refused: int = 0,
     off_grid: int = 0,
     end: str = "end",
+    mode: str | None = "live",
 ) -> Path:
     feed = {
         "wall_s": wall_s,
@@ -71,7 +72,7 @@ def write_session(
     if reorder is not None:
         feed["pairs"]["btcusd"]["reorder"] = dict(zip(("events", "moved", "late"), reorder, strict=True))  # type: ignore[index]
     lines = [
-        {"kind": "header", "commit": commit, "started_unix": started},
+        {"kind": "header", "commit": commit, "started_unix": started, **({"mode": mode} if mode else {})},
         {
             "kind": "round",
             "round": 1,
@@ -351,6 +352,7 @@ CLAIM = {"pair": "btcusd", "agent": "naive/l3", "metric": "pnl_prefee_bps"}
         (None, "no claims"),
         ([], "no claims"),
         ([{**CLAIM, "hi": 1}], "without an id"),
+        ([{"id": "", **CLAIM, "hi": 1}], "without an id"),
         ([{"id": "a", **CLAIM, "hi": 1}, {"id": "a", **CLAIM, "lo": 0}], "used twice"),
         ([{"id": "a", **CLAIM}], "no bound"),
         ([{"id": "a", **CLAIM, "lo": None, "hi": None}], "no bound"),
@@ -605,6 +607,7 @@ def test_score_cli_uses_every_argument_and_says_what_it_scored(
         "since_unix": 100.0,
         "until_unix": 7300.0,
         "min_hours": 0.5,
+        "mode": "live",
         "reps": 7,
         "files": 4,
         "unscorable": 0,
@@ -642,3 +645,74 @@ def test_score_cli_uses_every_argument_and_says_what_it_scored(
     out.unlink()
     assert main(["score", *paths, "--out", str(out), "--commit", "nope"]) == 2
     assert not out.exists() and "no session selected" in capsys.readouterr().err
+
+
+def test_a_claim_on_something_that_is_not_a_number_names_the_claim(tmp_path: Path) -> None:
+    ss = [load_session(write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1)}))]
+    out = score([s for s in ss if s], reps=10)
+    assert isinstance(out["pairs"]["btcusd"]["naive/l3"]["ci95"], dict)
+    assert isinstance(out["feed"]["btcusd"]["gaps"], dict)
+    for claim, what in (
+        ({"id": "block", "pair": "btcusd", "agent": "naive/l3", "metric": "ci95", "hi": 1}, "block: ci95"),
+        (
+            {"id": "flag", "pair": "btcusd", "agent": "naive/l3", "metric": "identity_ok", "hi": 1},
+            "flag: identity_ok",
+        ),
+        ({"id": "feedblock", "kind": "feed", "pair": "btcusd", "metric": "gaps", "hi": 1}, "feedblock: gaps"),
+    ):
+        with pytest.raises(ValueError, match=f"claim {what} is not a number"):
+            grade(out, {"claims": [claim]})
+
+
+def test_only_live_sessions_are_scored_unless_asked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A replay of a recording has its own start time and bytes, so nothing else would keep
+    it from counting as one more session of the test."""
+    from market_maker import main
+
+    ag = {"naive/l3": agent(100, 1)}
+    files = [
+        write_session(tmp_path / "live.jsonl", ag, started=100),
+        write_session(tmp_path / "replay.jsonl", ag, started=200, mode="replay"),
+        write_session(tmp_path / "old.jsonl", ag, started=300, mode=None),  # no mode in the header
+    ]
+    ss = [s for s in map(load_session, files) if s]
+    assert [s.mode for s in ss] == ["live", "replay", None]
+    assert [s.started_unix for s in select(ss)] == [100, 200, 300]
+    assert [s.started_unix for s in select(ss, mode="live")] == [100]
+    assert [s.started_unix for s in select(ss, mode="replay")] == [200]
+    assert [i["mode"] for i in score(ss, reps=10)["inputs"]] == ["live", "replay", None]
+
+    def run(*extra: str) -> dict[str, Any]:
+        assert main(["score", *map(str, files), "--reps", "10", *extra]) == 0
+        out: dict[str, Any] = json.loads(capsys.readouterr().out)
+        return out
+
+    default = run()
+    assert [i["file"] for i in default["inputs"]] == ["live.jsonl"]
+    assert (default["selection"]["mode"], default["selection"]["not_selected"]) == ("live", 2)
+    assert [i["file"] for i in run("--mode", "replay")["inputs"]] == ["replay.jsonl"]
+    assert len(run("--mode", "any")["inputs"]) == 3
+
+
+def test_coverage_counts_session_time_inside_the_window_only(tmp_path: Path) -> None:
+    from market_maker.score import coverage
+
+    ag = {"naive/l3": agent(100, 1)}
+    a = load_session(write_session(tmp_path / "a.jsonl", ag, started=0, wall_s=3600))
+    b = load_session(write_session(tmp_path / "b.jsonl", ag, started=3600, wall_s=7200))
+    assert a is not None and b is not None
+    # b starts inside the window and runs an hour past its end
+    assert coverage([a, b], 0, 7200) == 1.0
+    assert coverage([a, b], 1800, 7200) == 1.0  # and a started half an hour before it
+    assert coverage([a], 0, 7200) == 0.5
+    assert coverage([a, b], 0, 14400) == 0.75
+    assert coverage([a], 7200, 7200) is None
+
+
+def test_a_line_that_is_not_an_object_is_refused(tmp_path: Path) -> None:
+    p = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1)})
+    p.write_text(p.read_text() + "5\n")
+    with pytest.raises(ValueError, match="not a JSON object"):
+        load_session(p)

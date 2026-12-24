@@ -80,6 +80,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         since_unix=args.since_unix,
         until_unix=args.until_unix,
         min_hours=args.min_hours,
+        mode=None if args.mode == "any" else args.mode,
     )
     if not sessions:
         print(f"no session selected ({counts['files']} files given)", file=sys.stderr)
@@ -91,6 +92,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         "since_unix": args.since_unix,
         "until_unix": args.until_unix,
         "min_hours": args.min_hours,
+        "mode": args.mode,
         "reps": args.reps,
         **counts,
         "not_selected": len(loaded) - len(sessions),
@@ -134,6 +136,12 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--since-unix", type=float, default=None)
     sc.add_argument("--until-unix", type=float, default=None)
     sc.add_argument("--min-hours", type=float, default=0.0)
+    sc.add_argument(
+        "--mode",
+        choices=("live", "replay", "any"),
+        default="live",
+        help="score sessions of this kind only (default: live; a replay is not a session of the test)",
+    )
     sc.add_argument("--reps", type=int, default=2000)
     sc.add_argument("--out", default=None)
     sc.add_argument("--bands", default=None, help="frozen bands JSON to grade against")
