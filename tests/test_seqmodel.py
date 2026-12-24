@@ -99,6 +99,10 @@ def test_learns_a_lagged_pattern_that_a_ridge_on_the_current_row_cannot(
     assert h2["seq_r2"] < 0.05  # the second label is noise: nothing to learn
     t = spec.trained
     assert t["until_ts"] == cut and t["last_ts"] < cut and t["val_start_ts"] < cut
+    # 4,000 rows before the cut (samples 0..3999). Validation is the last 20% of that time:
+    # samples 3200..3999, 800 windows. Fitting stops a purge gap (2 s = 10 samples) before
+    # it: windows ending at samples 11..3189, which is 3,179.
+    assert (t["fit_windows"], t["val_windows"]) == (3179, 800)
     # validation loss averages both labels; the noise one stays near 1, so 0.6 is the bar
     assert min(t["val_mse_by_epoch"]) < 0.6 * t["val_mse_zero"]
 
@@ -163,6 +167,13 @@ def test_seq_model_is_quiet_without_a_whole_window_and_after_a_gap(tmp_path: Pat
         model.on_event(ev)
     assert model.window() is not None
     last = events[-1].ts
+    far = SeqModel(spec, 2 * SEC, clip_bps=1e9)  # the model's second output
+    for ev in events:
+        far.on_event(ev)
+    w = far.window()
+    assert w is not None
+    both = spec.predict(np.asarray([w[1]]))[0]
+    assert both[0] != both[1] and far.offset_bps(last, Book()) == pytest.approx(float(both[1]), abs=1e-12)
     tight = SeqModel(spec, SEC, clip_bps=1e-12)
     for ev in events:
         tight.on_event(ev)
