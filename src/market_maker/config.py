@@ -35,6 +35,9 @@ class Config:
     as_tau_s: float = 60.0
     as_requote_bps: float = 0.25
     round_s: int = 600
+    # how long an event is held so prints and order messages can be put in exchange-time
+    # order (D-14); 0 = arrival order
+    reorder_ms: float = 500.0
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)

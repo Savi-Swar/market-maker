@@ -47,7 +47,7 @@ sign-offs to Savi.
 ### D-3 Host for the forward test: this repo's scheduled workflow (M)
 
 - **Default:** a GitHub Actions workflow in this public repo runs one live session at a time
-  (`concurrency: forward`, about 320 minutes, under the 340-minute command cap), every 6 hours,
+  (`concurrency: forward`, 330 minutes, inside the 355-minute job limit), every 6 hours,
   and commits each session's aggregate JSON to the `forward-results` branch. The job is green
   whatever the session's exit code, so failures do not email Savi; the exit code is data.
 - **Alternatives:** `~/Projects/bin/offload` dispatched from the Mac (needs the Mac awake and on
@@ -154,6 +154,15 @@ sign-offs to Savi.
   the remainder rule's volume was almost all from them). In a 6-minute recording 99% of the
   orders that rested were maker-or-cancel, so the old default counted mostly fills that could
   not have happened.
+- **Market orders (added 2026-12-24, from the first two recorded hours):** subtypes 1 and 2
+  (and some of 20 and 24) are market orders. They are created and deleted inside one
+  microsecond and never rest. A sell is created at price 0 with its size, so the rules above
+  apply as written. A buy by value is created at 999999999.00 with size 0: its size is not
+  known, so its prints are not capped by it (they are its own executions), and it fills a
+  paper ask only through those prints. Its delete line carries its average execution price,
+  which is off the tick grid; a deleted order's price is never used, so it is rounded and
+  counted (`off_grid_delete_prices`). 36 such orders in 2.1 hours on the two pairs; one had
+  an off-grid delete price, and that one message ended both pilot sessions of 2026-12-24.
 - Savi: ______
 
 ### D-14 Fill models compared (M)
@@ -162,6 +171,33 @@ sign-offs to Savi.
   assumed behind us, proportional cancels, fill on touch, pro-rata, trade-through only. Exact
   rules are in `src/market_maker/queue.py`; each has a test that fails if the rule changes.
   Two more agents split the L2 error into queue position and order type (D-13).
+- **Event order (added 2026-12-24):** every model reads the feed in exchange-time order,
+  with the prints of a timestamp ahead of its order messages. The venue sends prints and
+  order messages on two channels, and in the first two recorded hours 29% of BTC/USD prints
+  and 23% of ETH/USD prints arrived after order messages with a later exchange timestamp
+  (median 8 ms late, at most 168 ms). In arrival order a level model sees the level shrink
+  first and the print later and counts one execution twice, which is an error of the wiring
+  and not of level data: an L2 feed carries the same timestamps. So the session holds each
+  event for `reorder_ms` (500) of arrival time and releases by exchange timestamp; an event
+  that still misses its place is counted (`reorder.late`). On the recordings so far (development data) the
+  effect on fill counts has no fixed direction. With the touch-joining strategy the level
+  models moved by under 2% either way, pro-rata rose about 10% on BTC/USD, and the L3 model
+  moved by under 1% on my recordings and by up to 4% on a reviewer's. With Avellaneda-Stoikov
+  it is larger: back of queue fell 13%, and the L3 model went from 209 to 248 fills on
+  BTC/USD in 2.1 hours and from 59 to 47 on ETH/USD in a reviewer's 40 minutes.
+  Simulated time is exchange time, so the hold delays no simulated decision.
+- **Inside one timestamp the prints go first.** The other order (order messages first) is
+  also defensible, and the choice is not immaterial. A reviewer replayed two recordings both
+  ways (development data, not a result). 4 minutes: the notional of 10 of 44 agents differed,
+  by at most 2.3% (ETH/USD touch; back of queue, trade-through and queue-only about 1.1%;
+  BTC/USD pro-rata 0.8%), and the L3 agents did not move. 40 minutes: notional or P&L
+  differed for 18 of 44 agents; the largest were ETH/USD Avellaneda-Stoikov at L3 with 10 ms
+  latency (notional 1,186 against 899, 24%) and with pro-rata (9,589 against 8,355, 13%);
+  the zero-latency L3 agents kept their notional and differed by 3 to 7 fills.
+- **Alternative:** order messages first inside a timestamp; or run both and report the
+  difference as its own line.
+- **Alternative:** arrival order (`reorder_ms: 0`), which is what a naive consumer of the two
+  channels gets; the gap it adds can be reported as a separate line.
 - Savi: ______
 
 ### D-15 Fees (M)
@@ -174,7 +210,7 @@ sign-offs to Savi.
 
 ### D-16 Sessions (M)
 
-- **Default:** each session starts flat, runs about 320 minutes, and marks any inventory left at
+- **Default:** each session starts flat, runs 330 minutes, and marks any inventory left at
   the end at the mid (no simulated flattening cost). Inventory does not carry across sessions.
 - Savi: ______
 

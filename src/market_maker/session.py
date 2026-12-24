@@ -18,12 +18,21 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import IO, Any
 
-from market_maker.bitstamp import PAIRS, PairSpec, parse_record, parse_snapshot
+from market_maker.bitstamp import (
+    PAIRS,
+    PARSE_ERRORS,
+    ChainCheck,
+    PairSpec,
+    channel_pair,
+    orders_channel,
+    parse_record,
+    parse_snapshot,
+)
 from market_maker.book import Book
 from market_maker.config import Config, make_agents
 from market_maker.engine import PairEngine
-from market_maker.events import Add, Change, Delete, Gap, Side, Snapshot, Trade
-from market_maker.stream import Sequencer
+from market_maker.events import Add, Change, Delete, Event, Gap, Side, Snapshot, Trade
+from market_maker.stream import Reorder, Sequencer
 
 DELAY_EDGES_MS = (0, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
 
@@ -126,6 +135,9 @@ class Session:
             p: PairEngine(p, self.specs[p].price_decimals, make_agents(cfg, p)) for p in cfg.pairs
         }
         self.seqs = {p: Sequencer() for p in cfg.pairs}
+        self.reorder = {p: Reorder(round(cfg.reorder_ms * 1000)) for p in cfg.pairs}
+        self.parse_errors: Counter[str] = Counter()
+        self.off_grid_deletes: Counter[str] = Counter()
         self.lagged = {p: LaggedBook() for p in cfg.pairs}
         self.checks: dict[str, list[dict[str, float]]] = {p: [] for p in cfg.pairs}
         # REST snapshots waiting until the lagged book reaches their exchange time. A reply
@@ -135,6 +147,8 @@ class Session:
         self.checks_skipped: Counter[str] = Counter()  # the stream was unsynced at that time
         self.delay_hist: dict[str, list[int]] = {p: [0] * (len(DELAY_EDGES_MS) + 1) for p in cfg.pairs}
         self.feed: Counter[str] = Counter()
+        self.chain = ChainCheck()
+        self.gap_reasons: dict[str, Counter[str]] = {p: Counter() for p in cfg.pairs}
         self.first_r = 0
         self.last_r = 0
         self.next_round = 0
@@ -171,33 +185,81 @@ class Session:
             self.next_round = r + self.cfg.round_s * 1_000_000
         self.last_r = r
         self.feed["records"] += 1
+        self._release(r)  # the arrival clock moved: hand over the events that are now due
         if rec["c"] == "check":
             pair = rec["pair"]
             if pair in self.engines:
                 self.pending_checks[pair].append(parse_snapshot(json.loads(rec["m"]), self.specs[pair]))
             return
-        pair, ev = parse_record(rec, self.specs)
+        if rec["c"] == "ws":
+            # counted here too, so a replay reports the same chain numbers as the live run
+            self.chain.broke(json.loads(rec["m"]))
+        refused = False
+        try:
+            pair, ev = parse_record(rec, self.specs)
+        except PARSE_ERRORS:
+            # A message the parser refuses must not end the session. The pair's book can no
+            # longer be trusted, so the pair starts over as after a gap (the live client
+            # writes a gap line and fetches a new snapshot; a replay waits for the next one).
+            # Only that pair: the other pair's book and the chain are untouched. In a live
+            # run the client's gap line comes first, so the pair's sequencer counts two gaps
+            # for the one incident; `parse_errors` and the gap reasons count it once.
+            # Anything else the parser refuses (a REST body, an unknown record kind) is raised:
+            # the live client checks a REST body before it records it.
+            pair = channel_pair(json.loads(rec["m"]).get("channel", "")) if rec["c"] == "ws" else None
+            if pair is None or pair not in self.engines:
+                raise
+            self.parse_errors[pair] += 1
+            ev, refused = Gap(0, "parse_error"), True
         if ev is None:
             return
         targets = list(self.engines) if (pair is None and isinstance(ev, Gap)) else [pair]
+        if isinstance(ev, Gap) and pair is None:
+            self.chain.reset()  # reconnect: every channel starts a new chain
         for p in targets:
             if p is None or p not in self.engines:
                 continue
-            eng = self.engines[p]
-            lag = self.lagged[p]
-            for e in self.seqs[p].push(ev):
-                if isinstance(e, (Add, Change, Delete, Trade)):
-                    d_ms = (r - e.ts) / 1000
-                    self.delay_hist[p][bisect_right(DELAY_EDGES_MS, d_ms)] += 1
-                now = max(eng.ts, getattr(e, "ts", 0))
-                self._run_checks(p, now - lag.lag_us)
-                if not isinstance(e, Trade):
-                    lag.push(e, now)
-                eng.on_event(e)
+            if isinstance(ev, Gap) and not refused:
+                self.gap_reasons[p][ev.reason] += 1
+            if isinstance(ev, Delete) and not ev.px_exact:
+                self.off_grid_deletes[p] += 1
+            self._deliver(p, ev, r)
+        self._release(r)
         if r >= self.next_round:
             self.write_round()
             while self.next_round <= r:
                 self.next_round += self.cfg.round_s * 1_000_000
+
+    def _release(self, r: int | None) -> None:
+        """Hands the engines the events that are due at arrival time ``r`` (None: all)."""
+        for p, ro in self.reorder.items():
+            for ev, arrived in ro.release(r):
+                self._apply(p, ev, arrived)
+
+    def _deliver(self, p: str, ev: Event, r: int) -> None:
+        """One parsed event, arrived at ``r``: through the pair's sequencer, then order
+        messages and prints wait in the reorder buffer. A snapshot or a gap resets the book,
+        so whatever is still waiting goes ahead of it."""
+        for e in self.seqs[p].push(ev):
+            if isinstance(e, (Add, Change, Delete, Trade)):
+                self.reorder[p].push(e, r)
+            else:
+                for held, arrived in self.reorder[p].release(None):
+                    self._apply(p, held, arrived)
+                self._apply(p, e, r)
+
+    def _apply(self, p: str, e: Event, r: int) -> None:
+        """One event, in exchange-time order, into the pair's checks, lagged book and engine."""
+        eng = self.engines[p]
+        lag = self.lagged[p]
+        if isinstance(e, (Add, Change, Delete, Trade)):
+            d_ms = (r - e.ts) / 1000
+            self.delay_hist[p][bisect_right(DELAY_EDGES_MS, d_ms)] += 1
+        now = max(eng.ts, getattr(e, "ts", 0))
+        self._run_checks(p, now - lag.lag_us)
+        if not isinstance(e, Trade):
+            lag.push(e, now)
+        eng.on_event(e)
 
     def _run_checks(self, pair: str, upto: int | None) -> None:
         """Compare the snapshots whose exchange time the lagged book is about to pass
@@ -229,6 +291,15 @@ class Session:
             agg["skipped"] = self.checks_skipped[p]
             out["pairs"][p] = {
                 "sequencer": dict(self.seqs[p].stats),
+                "reorder": {k: self.reorder[p].stats[k] for k in ("events", "moved", "late")},
+                "parse_errors": self.parse_errors[p],
+                "off_grid_delete_prices": self.off_grid_deletes[p],
+                "gaps": dict(self.gap_reasons[p]),
+                "chain": {
+                    "checked": self.chain.checked[orders_channel(p)],
+                    "breaks": self.chain.breaks[orders_channel(p)],
+                    "unchecked": self.chain.unchecked[orders_channel(p)],
+                },
                 "delay_hist": self.delay_hist[p],
                 "book_checks": agg,
             }
@@ -247,6 +318,7 @@ class Session:
         return obj
 
     def close(self, reason: str = "end") -> dict[str, Any]:
+        self._release(None)
         for p, e in self.engines.items():
             e.flush()
             self._run_checks(p, None)

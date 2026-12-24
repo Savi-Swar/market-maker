@@ -20,6 +20,12 @@ E = "src/market_maker/engine.py"
 SE = "src/market_maker/session.py"
 C = "src/market_maker/config.py"
 W = "src/market_maker/bitstamp.py"
+SQR = "src/market_maker/stream.py"
+EV = "src/market_maker/events.py"
+BK = "src/market_maker/book.py"
+LV = "src/market_maker/live.py"
+SC = "src/market_maker/score.py"
+CL = "src/market_maker/__init__.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
     (
@@ -242,6 +248,664 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "for side in (Side.BID, Side.ASK):\n        for px, lvl in ref.levels[side].items():",
         "for side in (Side.BID,):\n        for px, lvl in ref.levels[side].items():",
     ),
+    # ---- forward test: live client, missed-message chain, scorer, grader ----
+    (
+        "missed message writes a gap line",
+        LV,
+        'why = "chain_break" if chain.broke(msg) else None',
+        "why = None if chain.broke(msg) else None",
+    ),
+    (
+        "missed message fetches a new snapshot",
+        LV,
+        "if cp is not None and cp in confirmed:\n                                request_sync(cp)\n                        on_record(",
+        "if False:\n                                request_sync(cp)\n                        on_record(",
+    ),
+    ("a new connection starts a new chain", LV, "                chain.reset()\n", ""),
+    (
+        "stop hook is polled",
+        LV,
+        "return now_us() >= stop_at_us or (stop is not None and stop())",
+        "return now_us() >= stop_at_us",
+    ),
+    (
+        "reconnect writes a gap for every pair",
+        LV,
+        'on_record({"r": now_us(), "c": "gap", "pair": None, "m": "reconnect"})',
+        "pass",
+    ),
+    ("sync snapshot after both subscriptions", LV, "if confirmed[cp] == 2:", "if confirmed[cp] == 3:"),
+    ("chain: a mismatch is a break", W, "if pre != last:", "if False:"),
+    ("chain: channels chain separately", W, 'ch = str(msg.get("channel", ""))', 'ch = ""'),
+    (
+        "chain: a null predecessor is a break",
+        W,
+        "if not isinstance(eid, str):\n            # if the venue",
+        "if not isinstance(eid, str) or not isinstance(pre, str):\n            # if the venue",
+    ),
+    (
+        "chain: goes on from the message received",
+        W,
+        "self._last[ch] = eid",
+        "self._last[ch] = pre if isinstance(pre, str) else eid",
+    ),
+    (
+        "session starts a new chain on reconnect",
+        SE,
+        "self.chain.reset()  # reconnect: every channel starts a new chain",
+        "pass",
+    ),
+    ("session counts gap reasons", SE, "self.gap_reasons[p][ev.reason] += 1", "pass"),
+    (
+        "scorer: bps of notional",
+        SC,
+        "return None if den <= 0 else 1e4 * num / den",
+        "return None if den <= 0 else num / den",
+    ),
+    ("scorer: net P&L subtracts fees", SC, "_bps(pre - fee, notional)", "_bps(pre + fee, notional)"),
+    (
+        "scorer: gap over the sessions that ran both",
+        SC,
+        "both = [s for s in sessions if name in s.agents.get(pair, {}) and ref in s.agents.get(pair, {})]",
+        "both = list(sessions)",
+    ),
+    (
+        "scorer: fill ratio is model over L3",
+        SC,
+        '"fill_ratio": None if n_ref <= 0 else n_m / n_ref,',
+        '"fill_ratio": None if n_ref <= 0 else n_ref / max(n_m, 1e-9),',
+    ),
+    (
+        "scorer: P&L gap sign",
+        SC,
+        '"pnl_gap_bps": _bps(p_m - p_ref, n_ref),',
+        '"pnl_gap_bps": _bps(p_ref - p_m, n_ref),',
+    ),
+    (
+        "scorer: each markout horizon reads its own sum",
+        SC,
+        '_bps(_sum(sessions, pair, name, "adverse_usd", h), notional)',
+        '_bps(_sum(sessions, pair, name, "adverse_usd", "60"), notional)',
+    ),
+    ("scorer: select by commit", SC, "if commit is not None and s.commit != commit:", "if False:"),
+    (
+        "scorer: select by start time",
+        SC,
+        "if since_unix is not None and s.started_unix < since_unix:",
+        "if False:",
+    ),
+    (
+        "scorer: select by end time",
+        SC,
+        "if until_unix is not None and s.started_unix >= until_unix:",
+        "if False:",
+    ),
+    ("scorer: select by length", SC, "if s.hours < min_hours:", "if False:"),
+    (
+        "scorer: a killed session is not complete",
+        SC,
+        'final = kind == "final"',
+        "final = True",
+    ),
+    (
+        "scorer: chain breaks per million",
+        SC,
+        "1e6 * chain_breaks / chain_checked if chain_checked else None",
+        "1e3 * chain_breaks / chain_checked if chain_checked else None",
+    ),
+    (
+        "scorer: book checks weighted by their count",
+        SC,
+        'checks += n * float(bc.get("all_levels_qty_match", 0.0) if n else 0.0)',
+        'checks += float(bc.get("all_levels_qty_match", 0.0) if n else 0.0)',
+    ),
+    (
+        "scorer: lowest id overlap",
+        SC,
+        'min_j = min(min_j, float(bc.get("min_order_id_jaccard", 1.0)))',
+        'min_j = max(min_j, float(bc.get("min_order_id_jaccard", 1.0)))',
+    ),
+    ("grader: lower bound is inclusive", SC, 'val >= c["lo"]', 'val > c["lo"]'),
+    ("grader: upper bound is inclusive", SC, 'val <= c["hi"]', 'val < c["hi"]'),
+    (
+        "grader: a missing value is no_data",
+        SC,
+        '"result": "no_data" if ok is None else ("pass" if ok else "fail"),',
+        '"result": "pass" if ok is None or ok else "fail",',
+    ),
+    (
+        "grader: identity with no agent is not a pass",
+        SC,
+        'val = all(a.get("identity_ok", False) for a in agents) if agents else None',
+        'val = all(a.get("identity_ok", False) for a in agents) if agents else True',
+    ),
+    (
+        "grader: identity reads every agent",
+        SC,
+        'val = all(a.get("identity_ok", False) for a in agents)',
+        'val = any(a.get("identity_ok", False) for a in agents)',
+    ),
+    # ---- market orders, exchange-time order, refused messages ----
+    (
+        "market buy prints are not capped by a size of 0",
+        E,
+        "size = None if ag is None or ag.size <= 0 else ag.size",
+        "size = None if ag is None else ag.size",
+    ),
+    (
+        "a size-0 market order is held aside",
+        BK,
+        "if ev.oid not in self.orders and ev.qty >= 0 and self.crosses(ev.side, ev.px):",
+        "if ev.oid not in self.orders and ev.qty > 0 and self.crosses(ev.side, ev.px):",
+    ),
+    (
+        "a size-0 market order ends only with its delete",
+        BK,
+        "if ag.qty <= 0:  # a market order created without a size: only its delete ends it\n                return",
+        "if False:\n                return",
+    ),
+    (
+        "a deleted order's off-grid price is rounded",
+        W,
+        'px, exact = spec.px_nearest(str(data["price_str"]))',
+        'px, exact = spec.px(str(data["price_str"])), True',
+    ),
+    (
+        "an off-grid delete price is flagged",
+        EV,
+        "return int(whole), scaled == whole",
+        "return int(whole), True",
+    ),
+    (
+        "a created order's off-grid price is refused",
+        EV,
+        "if scaled != scaled.to_integral_value():\n        raise ValueError",
+        "if False:\n        raise ValueError",
+    ),
+    (
+        "parse check covers our channels only",
+        W,
+        "if pair is None or pair not in specs:\n        return True\n    try:",
+        "if pair is None:\n        return True\n    try:",
+    ),
+    (
+        "parse check catches a refused message",
+        W,
+        "    except PARSE_ERRORS:\n        return False\n    return True",
+        "    except PARSE_ERRORS:\n        return True\n    return True",
+    ),
+    (
+        "reorder: exchange-time order",
+        SQR,
+        "heapq.heappush(self._heap, (ev.ts, 0 if isinstance(ev, Trade) else 1, self._seq, r, ev))",
+        "heapq.heappush(self._heap, (self._seq, 0 if isinstance(ev, Trade) else 1, self._seq, r, ev))",
+    ),
+    (
+        "reorder: prints first inside a timestamp",
+        SQR,
+        "(ev.ts, 0 if isinstance(ev, Trade) else 1, self._seq, r, ev)",
+        "(ev.ts, 1, self._seq, r, ev)",
+    ),
+    (
+        "reorder: holds for the whole window",
+        SQR,
+        "self._heap[0][3] + self.hold_us <= r",
+        "self._heap[0][3] + self.hold_us // 2 <= r",
+    ),
+    (
+        "reorder: counts an event that missed its place",
+        SQR,
+        'self.stats["late"] += 1  # its place in exchange time had already gone by',
+        "pass",
+    ),
+    (
+        "reorder: counts moved events",
+        SQR,
+        'self.stats["moved"] += 1  # released after an event that arrived later',
+        "pass",
+    ),
+    ("sequencer drops an event older than its snapshot", SQR, "if ev.ts < self.snap_ts:", "if False:"),
+    (
+        "sequencer keeps an event at the snapshot's own time",
+        SQR,
+        "if ev.ts < self.snap_ts:",
+        "if ev.ts <= self.snap_ts:",
+    ),
+    ("session holds events for reorder_ms", SE, "Reorder(round(cfg.reorder_ms * 1000))", "Reorder(0)"),
+    ("reorder_ms default is 500", C, "reorder_ms: float = 500.0", "reorder_ms: float = 0.0"),
+    (
+        "a refused message resets its pair",
+        SE,
+        'ev, refused = Gap(0, "parse_error"), True',
+        "ev, refused = None, True",
+    ),
+    ("a refused message is counted", SE, "self.parse_errors[pair] += 1", "pass"),
+    (
+        "a refused message is not a client gap",
+        SE,
+        "if isinstance(ev, Gap) and not refused:",
+        "if isinstance(ev, Gap):",
+    ),
+    ("off-grid delete prices are counted", SE, "self.off_grid_deletes[p] += 1", "pass"),
+    (
+        "held events go ahead of a gap",
+        SE,
+        "for held, arrived in self.reorder[p].release(None):\n                    self._apply(p, held, arrived)",
+        "for held, arrived in ():\n                    self._apply(p, held, arrived)",
+    ),
+    (
+        "session end releases held events",
+        SE,
+        '    def close(self, reason: str = "end") -> dict[str, Any]:\n        self._release(None)',
+        '    def close(self, reason: str = "end") -> dict[str, Any]:\n        pass',
+    ),
+    ("client: a refused message writes a gap line", LV, 'why = "parse_error"\n', "why = None\n"),
+    ("client: a refused message is counted", LV, 'stats["parse_errors"] += 1', "pass"),
+    ("client: one snapshot round in flight per pair", LV, "if t is not None and not t.done():", "if False:"),
+    (
+        "client: one more round after a running one",
+        LV,
+        "again.add(pair)  # one more round when the running one ends",
+        "pass",
+    ),
+    (
+        "a size-0 market order never rests",
+        BK,
+        "if o.qty <= 0:  # a market order still open when its timestamp ends: nothing to rest\n                self.anomalies",
+        "if False:\n                self.anomalies",
+    ),
+    (
+        "scorer: out-of-order events pooled over sessions",
+        SC,
+        'late += int(ro.get("late", 0))',
+        'late = int(ro.get("late", 0))',
+    ),
+    (
+        "scorer: out-of-order rate is per held event",
+        SC,
+        '"out_of_order_per_million": 1e6 * late / held if held else None,',
+        '"out_of_order_per_million": 1e6 * late / events if events else None,',
+    ),
+    (
+        "scorer: reordered share counts moved events",
+        SC,
+        '"reordered_frac": moved / held if held else None,',
+        '"reordered_frac": late / held if held else None,',
+    ),
+    (
+        "scorer: refused messages pooled",
+        SC,
+        'refused += int(fp.get("parse_errors", 0))',
+        'refused = int(fp.get("parse_errors", 0))',
+    ),
+    (
+        "scorer: off-grid delete prices pooled",
+        SC,
+        'off_grid += int(fp.get("off_grid_delete_prices", 0))',
+        'off_grid += int(fp.get("parse_errors", 0))',
+    ),
+    # ---- second review of the scorer (Verifier 2, 2026-12-24) ----
+    ("select: since is inclusive", SC, "s.started_unix < since_unix", "s.started_unix <= since_unix"),
+    ("select: until is exclusive", SC, "s.started_unix >= until_unix", "s.started_unix > until_unix"),
+    (
+        "select: a session of exactly the minimum counts",
+        SC,
+        "if s.hours < min_hours:",
+        "if s.hours <= min_hours:",
+    ),
+    ("select: output by start time", SC, "return sorted(out, key=lambda s: s.started_unix)", "return out"),
+    (
+        "scorer: an agent's hours are its own sessions'",
+        SC,
+        "hours = sum(s.hours for s in sessions if name in s.agents.get(pair, {}))",
+        "hours = sum(s.hours for s in sessions)",
+    ),
+    ("scorer: pooled identity needs every session", SC, 'm["identity_ok"] = all(', 'm["identity_ok"] = any('),
+    (
+        "scorer: complete sessions are counted, not all",
+        SC,
+        '"complete_sessions": sum(s.complete for s in sessions),',
+        '"complete_sessions": len(sessions),',
+    ),
+    (
+        "scorer: complete needs the end reason",
+        SC,
+        'complete = final and end_reason == "end"',
+        "complete = final",
+    ),
+    (
+        "grader: a silent agent block fails identity",
+        SC,
+        'val = all(a.get("identity_ok", False) for a in agents)',
+        'val = all(a.get("identity_ok", True) for a in agents)',
+    ),
+    (
+        "bootstrap: a replicate has n sessions",
+        SC,
+        "[rng.randrange(n) for _ in range(n)]",
+        "[rng.randrange(n) for _ in range(n - 1)]",
+    ),
+    ("bootstrap: half the replicates are enough", SC, "if len(vals) < reps // 2:", "if len(vals) < reps:"),
+    (
+        "bootstrap: fill ratio is model over reference",
+        SC,
+        '"fill_ratio": gn / rn if rn > 0 else None,',
+        '"fill_ratio": rn / gn if gn > 0 else None,',
+    ),
+    (
+        "bootstrap: gap is over the reference notional",
+        SC,
+        '"pnl_gap_bps": _bps(gp - rp, rn),',
+        '"pnl_gap_bps": _bps(gp - rp, gn),',
+    ),
+    (
+        "bootstrap: adverse selection is its own sum",
+        SC,
+        '"adverse_60s_bps": _bps(adv60, notional),',
+        '"adverse_60s_bps": _bps(spread, notional),',
+    ),
+    (
+        "bootstrap: inventory is its own sum",
+        SC,
+        '"inventory_bps": _bps(inv, notional),',
+        '"inventory_bps": _bps(pnl, notional),',
+    ),
+    (
+        "bootstrap: fills per hour is over hours",
+        SC,
+        '"fills_per_hour": fills / hours if hours > 0 else None,',
+        '"fills_per_hour": fills / notional if notional > 0 else None,',
+    ),
+    (
+        "bootstrap: spread is its own sum",
+        SC,
+        '"spread_bps": _bps(spread, notional),',
+        '"spread_bps": _bps(pnl, notional),',
+    ),
+    (
+        "bootstrap: every session of the replicate",
+        SC,
+        "        for i in sample:",
+        "        for i in sample[:1]:",
+    ),
+    (
+        "bootstrap: gap notional only with the reference",
+        SC,
+        'float(a["notional_usd"]) if both else 0.0,',
+        'float(a["notional_usd"]),',
+    ),
+    (
+        "bootstrap: gap P&L only with the reference",
+        SC,
+        'float(a["pnl_prefee_usd"]) if both else 0.0,',
+        'float(a["pnl_prefee_usd"]),',
+    ),
+    (
+        "bands: no claims is refused",
+        SC,
+        "if not isinstance(claims, list) or not claims:\n        raise ValueError",
+        "if False:\n        raise ValueError",
+    ),
+    (
+        "bands: a claim needs an id",
+        SC,
+        "if not isinstance(cid, str) or not cid:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: an id is used once",
+        SC,
+        "if cid in ids:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: unknown kind is refused",
+        SC,
+        "if kind not in _CLAIM_KEYS:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: unknown key is refused",
+        SC,
+        "if extra:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: a missing field is refused",
+        SC,
+        "if missing:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: vs_l3 is a boolean",
+        SC,
+        'if "vs_l3" in c and not isinstance(c["vs_l3"], bool):\n            raise ValueError',
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: a claim needs a bound",
+        SC,
+        "if not bounds:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: a bound is a number",
+        SC,
+        "if any(isinstance(b, bool) or not isinstance(b, (int, float)) for b in bounds):\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: true is not a number",
+        SC,
+        "if any(isinstance(b, bool) or not isinstance(b, (int, float)) for b in bounds):",
+        "if any(not isinstance(b, (int, float)) for b in bounds):",
+    ),
+    (
+        "bands: lo above hi is refused",
+        SC,
+        "if len(bounds) == 2 and bounds[0] > bounds[1]:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "grader checks the bands before grading",
+        SC,
+        "    check_bands(bands)\n    results = []",
+        "    results = []",
+    ),
+    (
+        "load: two sessions in one file are refused",
+        SC,
+        "if header is not None:\n                raise ValueError",
+        "if False:\n                raise ValueError",
+    ),
+    ("load: the same bytes are one session", SC, "if s.sha256 in seen:", "if False:"),
+    (
+        "load: two files for one session are refused",
+        SC,
+        "if key in starts:\n            raise ValueError",
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "load: the session key includes the commit",
+        SC,
+        "key = (s.commit, s.started_unix)",
+        'key = ("", s.started_unix)',
+    ),
+    (
+        "scorer: inputs carry each file's hash",
+        SC,
+        '"sha256": s.sha256,\n                "commit": s.commit,',
+        '"sha256": "",\n                "commit": s.commit,',
+    ),
+    (
+        "scorer: unreadable order ids pooled",
+        SC,
+        'chain_unchecked += int(chain.get("unchecked", 0))',
+        'chain_unchecked = int(chain.get("unchecked", 0))',
+    ),
+    ("chain: an order message without an id is counted", W, "self.unchecked[ch] += 1", "pass"),
+    (
+        "chain: only order messages count as unreadable",
+        W,
+        'if ch.startswith("live_orders_") and str(msg.get("event", "")).startswith("order_"):',
+        'if ch.startswith("live_orders_"):',
+    ),
+    ("cli: --since-unix reaches the selection", CL, "since_unix=args.since_unix,", "since_unix=None,"),
+    ("cli: --until-unix reaches the selection", CL, "until_unix=args.until_unix,", "until_unix=None,"),
+    ("cli: --min-hours reaches the selection", CL, "min_hours=args.min_hours,", "min_hours=0.0,"),
+    (
+        "cli: --reps reaches the bootstrap",
+        CL,
+        "out = score(sessions, reps=args.reps)",
+        "out = score(sessions)",
+    ),
+    (
+        "cli: no session selected is an error",
+        CL,
+        "if not sessions:\n        print",
+        "if False:\n        print",
+    ),
+    (
+        "cli: the graded output names its bands file",
+        CL,
+        'g["bands"] = {**file_identity(args.bands), "version": bands.get("version")}',
+        'g["bands"] = {"version": bands.get("version")}',
+    ),
+    (
+        "cli: coverage is session hours over the window",
+        CL,
+        "coverage(sessions, args.since_unix, args.until_unix) if window else None",
+        "coverage(loaded, args.since_unix, args.until_unix) if window else None",
+    ),
+    (
+        "cli: a session whose client raised says so",
+        CL,
+        'reason = "error"  # what the file says',
+        'reason = "end"  # what the file says',
+    ),
+    ("client: 60 s of silence ends the connection", LV, "if silent_s >= 60:", "if silent_s >= 65:"),
+    ("client: silence does end the connection", LV, "if silent_s >= 60:", "if False:"),
+    ("client: 55 s of silence does not end it", LV, "if silent_s >= 60:", "if silent_s >= 55:"),
+    (
+        "client: a message restarts the silence count",
+        LV,
+        "                        silent_s = 0.0\n                        text = raw",
+        "                        text = raw",
+    ),
+    # ---- third review (Verifier 2 on 66cf02c, 2026-12-24): feed rules no test held ----
+    (
+        "a refused message resets only its own pair",
+        SE,
+        "targets = list(self.engines) if (pair is None and isinstance(ev, Gap)) else [pair]",
+        "targets = list(self.engines) if ((pair is None or refused) and isinstance(ev, Gap)) else [pair]",
+    ),
+    (
+        "a refused message does not restart the chain",
+        SE,
+        "if isinstance(ev, Gap) and pair is None:",
+        "if isinstance(ev, Gap) and (pair is None or refused):",
+    ),
+    (
+        "a refused record that is not a pair message is raised",
+        SE,
+        "if pair is None or pair not in self.engines:\n                raise",
+        "if pair is None or pair not in self.engines:\n                return",
+    ),
+    (
+        "delay is measured at arrival, not at release",
+        SE,
+        "for ev, arrived in ro.release(r):\n                self._apply(p, ev, arrived)",
+        "for ev, arrived in ro.release(r):\n                self._apply(p, ev, arrived if r is None else r)",
+    ),
+    (
+        "snapshot reach-back is read from order messages, not prints",
+        SQR,
+        "first = next((e for e in self.buffer if not isinstance(e, Trade)), None)",
+        "first = self.buffer[0] if self.buffer else None",
+    ),
+    (
+        "live: a REST body that is not a book is not recorded",
+        LV,
+        "if not book_parses(body, specs.get(pair)):",
+        "if False:",
+    ),
+    ("live: REST retry wait is 2 s", LV, "REST_RETRY_S = 2.0", "REST_RETRY_S = 0.2"),
+    # ---- Verifier 2's notes on 4b5c898 (2026-12-24) ----
+    ("scorer: select by mode", SC, "if mode is not None and s.mode != mode:", "if False:"),
+    (
+        "scorer: a header without a mode is not a live session",
+        SC,
+        "return m if isinstance(m, str) else None",
+        'return m if isinstance(m, str) else "live"',
+    ),
+    ("scorer: inputs name the mode", SC, '"mode": s.mode,', '"mode": None,'),
+    (
+        "cli: --mode reaches the selection",
+        CL,
+        'mode=None if args.mode == "any" else args.mode,',
+        "mode=None,",
+    ),
+    ("cli: only live sessions by default", CL, 'default="live",', 'default="any",'),
+    ("cli: the output names the mode asked for", CL, '"mode": args.mode,', '"mode": None,'),
+    (
+        "bands: an empty id is no id",
+        SC,
+        "if not isinstance(cid, str) or not cid:",
+        "if not isinstance(cid, str):",
+    ),
+    (
+        "grader: a claim on a block names the claim",
+        SC,
+        "if isinstance(v, bool) or not isinstance(v, (int, float)):\n        raise ValueError",
+        "if False:\n        raise ValueError",
+    ),
+    (
+        "grader: a flag is not a number",
+        SC,
+        "if isinstance(v, bool) or not isinstance(v, (int, float)):",
+        "if not isinstance(v, (int, float)):",
+    ),
+    (
+        "grader: a feed claim on a block names the claim",
+        SC,
+        '_number(out.get("feed", {}).get(c["pair"], {}).get(c["metric"]), c)',
+        '(lambda v: None if v is None else float(v))(out.get("feed", {}).get(c["pair"], {}).get(c["metric"]))',
+    ),
+    (
+        "scorer: a line that is not an object is refused",
+        SC,
+        "if not isinstance(obj, dict):\n            raise ValueError",
+        "if not isinstance(obj, dict):\n            continue  # ValueError",
+    ),
+    ("coverage: a session is cut at the window's end", SC, "min(b, until_unix)", "b"),
+    ("coverage: a session is cut at the window's start", SC, "max(a, since_unix)", "a"),
+    ("coverage: an empty window has none", SC, "if span_s <= 0:", "if span_s < 0:"),
+    # ---- Verifier 2's survivors at 4b5c898 (2026-12-24) ----
+    (
+        "session writes the chain's unchecked count",
+        SE,
+        '"unchecked": self.chain.unchecked[orders_channel(p)],',
+        '"unchecked": 0,',
+    ),
+    (
+        "live: the client's stats carry the unchecked count",
+        LV,
+        'stats["chain_unchecked"] = sum(chain.unchecked.values())',
+        'stats["chain_unchecked"] = 0',
+    ),
+    (
+        "scorer: nothing after a bad line is read",
+        SC,
+        "break  # a torn line (a killed job's last): nothing after it is read",
+        "continue",
+    ),
+    ("scorer: a line ends at a newline only", SC, '.split("\\n")', ".splitlines()"),
+    (
+        "bands: an empty field is a missing field",
+        SC,
+        "if not isinstance(c.get(k), str) or not c[k]]",
+        "if not isinstance(c.get(k), str)]",
+    ),
 ]
 
 
@@ -260,7 +924,11 @@ def main() -> int:
             tf.extractall(work, filter="data")
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         survivors = []
-        for name, rel, old, new in MUTANTS:
+        # arguments: run only the mutants of source files whose path contains one of them
+        # (for working on one module; the claim in the README is the whole list)
+        only = sys.argv[1:]
+        chosen = [m for m in MUTANTS if not only or any(o in m[1] for o in only)]
+        for name, rel, old, new in chosen:
             path = work / rel
             pristine = path.read_text()
             if pristine.count(old) != 1:
@@ -300,7 +968,8 @@ def main() -> int:
                 print(f"SURVIVED  {name}", flush=True)
             else:
                 print(f"killed    {name}  ({failed[0] if failed else 'rc=' + str(p.returncode)})", flush=True)
-        print(f"killed {len(MUTANTS) - len(survivors)} of {len(MUTANTS)}")
+        part = "" if len(chosen) == len(MUTANTS) else f" (subset of {len(MUTANTS)}: {' '.join(only)})"
+        print(f"killed {len(chosen) - len(survivors)} of {len(chosen)}{part}")
         return 1 if survivors else 0
 
 

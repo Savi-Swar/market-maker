@@ -68,8 +68,9 @@ class Delete:
     ts: int
     oid: int
     side: Side
-    px: int
+    px: int  # not used to find the order (the book removes by id)
     qty: int = 0  # remaining size at deletion (an IOC remainder; 0 after a full fill)
+    px_exact: bool = True  # False: the venue's price was off the tick grid and was rounded
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +112,13 @@ class Gap:
 
 
 Event = Add | Change | Delete | Trade | Snapshot | Gap
+
+
+def to_units_nearest(s: str, decimals: int) -> tuple[int, bool]:
+    """Decimal string -> (integer units, exact). An off-grid value is rounded half to even."""
+    scaled = Decimal(s).scaleb(decimals)
+    whole = scaled.to_integral_value()
+    return int(whole), scaled == whole
 
 
 def to_units(s: str | Decimal, decimals: int) -> int:

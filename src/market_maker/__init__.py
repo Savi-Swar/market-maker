@@ -10,6 +10,7 @@ from pathlib import Path
 
 from market_maker.config import Config
 from market_maker.recorder import RecordWriter, now_us, read_records
+from market_maker.score import coverage, file_identity, grade, load_report, score, select
 from market_maker.session import Session
 
 
@@ -44,10 +45,11 @@ def cmd_live(args: argparse.Namespace) -> int:
         sess.feed_record(rec)
 
     stop = now_us() + int(args.minutes * 60e6)
-    reason = "end"
+    reason = "error"  # what the file says if the client raises: not a session that ran its length
     try:
         stats = asyncio.run(run_live(list(cfg.pairs), on_record, stop, check_s=args.check_s))
         print(json.dumps({"client": stats}))
+        reason = "end"
     except KeyboardInterrupt:
         reason = "interrupted"
     finally:
@@ -68,6 +70,49 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_score(args: argparse.Namespace) -> int:
+    """Exit status: 0 when sessions were scored (a failed band is a result, not an error;
+    it is in the output and on stderr), 2 when no session was selected."""
+    loaded, counts = load_report(args.paths)
+    sessions = select(
+        loaded,
+        commit=args.commit,
+        since_unix=args.since_unix,
+        until_unix=args.until_unix,
+        min_hours=args.min_hours,
+        mode=None if args.mode == "any" else args.mode,
+    )
+    if not sessions:
+        print(f"no session selected ({counts['files']} files given)", file=sys.stderr)
+        return 2
+    out = score(sessions, reps=args.reps)
+    window = args.since_unix is not None and args.until_unix is not None
+    out["selection"] = {
+        "commit": args.commit,
+        "since_unix": args.since_unix,
+        "until_unix": args.until_unix,
+        "min_hours": args.min_hours,
+        "mode": args.mode,
+        "reps": args.reps,
+        **counts,
+        "not_selected": len(loaded) - len(sessions),
+        "coverage_frac": coverage(sessions, args.since_unix, args.until_unix) if window else None,
+    }
+    if args.bands:
+        bands = json.loads(Path(args.bands).read_text())
+        g = grade(out, bands)
+        g["bands"] = {**file_identity(args.bands), "version": bands.get("version")}
+        out["grade"] = g
+        print(f"graded: {g['passed']} pass, {g['failed']} fail, {g['no_data']} no data", file=sys.stderr)
+    text = json.dumps(out, indent=1, sort_keys=True)
+    if args.out:
+        Path(args.out).write_text(text + "\n")
+    else:
+        print(text)
+    print(f"scored {out['sessions']} sessions, {out['hours']:.1f} h", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="market-maker", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -85,6 +130,22 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--pairs", nargs="+", default=list(Config().pairs))
     rep.add_argument("--round-s", type=int, default=Config().round_s)
     rep.set_defaults(fn=cmd_replay)
+    sc = sub.add_parser("score", help="pool session aggregate files into metrics with bootstrap CIs")
+    sc.add_argument("paths", nargs="+")
+    sc.add_argument("--commit", default=None, help="only sessions run at this commit")
+    sc.add_argument("--since-unix", type=float, default=None)
+    sc.add_argument("--until-unix", type=float, default=None)
+    sc.add_argument("--min-hours", type=float, default=0.0)
+    sc.add_argument(
+        "--mode",
+        choices=("live", "replay", "any"),
+        default="live",
+        help="score sessions of this kind only (default: live; a replay is not a session of the test)",
+    )
+    sc.add_argument("--reps", type=int, default=2000)
+    sc.add_argument("--out", default=None)
+    sc.add_argument("--bands", default=None, help="frozen bands JSON to grade against")
+    sc.set_defaults(fn=cmd_score)
     args = ap.parse_args(argv)
     return int(args.fn(args))
 

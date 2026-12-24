@@ -30,7 +30,9 @@ maker with a clean adverse-selection breakdown is a valid result.
   unauthenticated subscriptions ("level2, level3, and full channels now require
   authentication"), see [DECISIONS.md](DECISIONS.md) D-1.
 - **L3 book** rebuilt from the feed: snapshot sync with buffered replay, aggressive orders held
-  aside until their timestamp settles, time priority per level. Checked against later REST
+  aside until their timestamp settles, time priority per level. Missed messages are detected from
+  the feed's own chain (each order message names the one before it): a break drops the pair's
+  paper orders and resyncs, and is counted. Checked against later REST
   snapshots at their own exchange time by a lagged shadow book.
 - **Queue simulator.** A paper order joins the back of its price level. Under the L3 rule it
   fills only after every order that was ahead of it is gone, when a print hits an order that
@@ -92,23 +94,80 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 49 rules (queue ahead,
-  cancel timing, dedup, crossing, order types, evidence of execution, what a level feed
-  shows, re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2
-  model's own rule, each named agent's settings, the book check's wait, its counts and each of its measures) in a
-  copy of HEAD; the test suite fails for all 49.
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 191 rules in a copy of
+  HEAD; the test suite fails for all 191. 49 are fill and feed rules (queue ahead, cancel
+  timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
+  re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
+  own rule, each named agent's settings, the book check's wait, its counts and each of its
+  measures). 107 are forward-test rules: the live client (gap line and new snapshot on a
+  missed message, new chain per connection, stop hook, the 60 s silence rule), the
+  missed-message chain, the scorer (bps, fees, paired-session gaps, each markout horizon,
+  session selection and its bounds, live sessions only, killed and failed sessions, every
+  bootstrap statistic, the interval, feed pooling, one session per file and per start,
+  coverage cut at the window), the command line (each selection argument, the bands file's
+  hash in the output) and the grader (inclusive bounds, missing value, identity, every way
+  a bands file can be malformed, a claim on something that is not a number). 35 are the rules for
+  market orders, exchange-time order, refused messages, and what counts as a usable
+  snapshot (next item).
+- **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
+  not a result). Each now has a rule, tests and mutants.
+  - *Prints arrive late.* Prints and order messages come on two channels. 1,613 of 5,540
+    BTC/USD prints (29.1%) and 386 of 1,662 ETH/USD prints (23.2%) arrived after order
+    messages with a later exchange timestamp: 8 to 9 ms late at the median, 168 ms at most.
+    In arrival order a level model sees the level shrink, then the print, and counts one
+    execution twice (in the test, 3 lots where 1 traded). The order-level model matches the
+    print to the order it hit, so it does not count twice, but its fills still depend on the
+    order of events: in those hours the touch-joining strategy at L3 went from 1,604 to
+    1,599 fills on BTC/USD and 855 to 849 on ETH/USD, and the Avellaneda-Stoikov one from
+    209 to 248 and 154 to 156. On a reviewer's 40-minute recording: touch-joining 307 to 303
+    and 136 to 131, Avellaneda-Stoikov on ETH/USD 59 to 47. The session now holds events 500 ms and
+    feeds every model in exchange-time order, prints first inside a timestamp. Replayed
+    through the fixed code, the same hours give no event out of place (0 of 3,474,193), no
+    book anomaly, and 16 of 16 book checks exact; in arrival order 29,100 events are out of
+    place and the book counts 8 anomalies. Back-of-queue fills, arrival order to exchange
+    order (one run, development data): 3,515 to 3,461 on BTC/USD and 5,390 to 5,382 on
+    ETH/USD for the touch-joining strategy; 656 to 573 and 1,043 to 915 for the
+    Avellaneda-Stoikov one. Pro-rata on BTC/USD moved the other way (5,556 to 6,126).
+  - *Market orders.* 36 orders were market orders (subtypes 1 and 2), each created and
+    deleted inside one microsecond. A buy by value is created with size 0 at 999999999.00,
+    and its prints were capped by that size of 0 when its order lines came first: no fill
+    for a paper ask it traded through. They are no longer capped.
+  - *One message ended a session.* A market order's delete line carries its average
+    execution price, with 8 decimals on a 2-decimal pair. The parser raised, and both pilot
+    sessions on hosted runners ended on the same message. A deleted order's price is never
+    used: it is rounded and counted. Any other message the parser refuses now resets its
+    pair (gap, new snapshot) instead of ending the session, and is counted.
 - **Order types on real data** (one 6-minute recording, 2026-12-24, local, not a result). Of
   3,658 orders created and deleted whole in one microsecond with no print, 3,030 were
   immediate-or-cancel orders that reached no real order and 628 were maker-or-cancel. Of
   those 628, 501 crossed the rebuilt book, so the venue refused them; the other 127 did not
   cross it, and why they were deleted is not known (a reviewer's recording shows the same
   split: 971 crossing, 425 not). Replaying it with the naive strategy, the L3 model counts 51 fills on
-  BTC/USD and 39 on ETH/USD. The five L2 models count 134 to 239 and 264 to 307, because most
+  BTC/USD and 39 on ETH/USD. The five L2 models count 134 to 265 and 264 to 310, because most
   of what crosses their quote is a maker-or-cancel order that would have been refused; exact
   queue position without order types counts 143 and 267. The L2 model that trusts only
-  prints counts 31 and 10: it misses the immediate-or-cancel orders. A second, 12-minute
-  recording gives the same order: L3 214 and 102, the five L2 models 561 to 762 and 823 to
-  851, prints only 122 and 44. The forward test measures what this does to P&L.
+  prints counts 29 and 10: it misses the immediate-or-cancel orders. A second, 12-minute
+  recording gives the same order: L3 210 and 102, the five L2 models 559 to 832 and 824 to
+  856, prints only 104 and 41. The forward test measures what this does to P&L.
+  - *Corrected 2026-12-24.* The counts first published here came from replays that fed the
+    models in arrival order, in which a print can arrive after order messages with a later
+    exchange timestamp and be counted a second time by a level model (see the feed facts
+    below). They were: first recording, L3 51 and 39, the five L2 models 134 to 239 and 264
+    to 307, prints only 31 and 10; second recording, L3 214 and 102, L2 561 to 762 and 823
+    to 851, prints only 122 and 44. The counts above are the same two recordings through the
+    fixed code in exchange-time order; the fixed code run in arrival order gives the old
+    counts again, number for number.
+  - On these two recordings the change is small and has no fixed direction. BTC/USD, second
+    recording: back of queue, proportional, touch and trade-through went from 569, 577, 635,
+    561 to 566, 570, 625, 559; pro-rata rose (239 to 265 and 762 to 832 on BTC/USD); L3 went
+    from 214 to 210 on one pair of one recording. Exact queue position without order types
+    was read again too: 143 and 267 both ways on the first recording, 573 and 824 to 570 and
+    825 on the second. As a ratio to L3 the five L2 models went from 2.6-4.7 to 2.6-5.2
+    times (BTC/USD) and stayed at 6.8-7.9 times (ETH/USD) on the first recording, and from
+    2.6-3.6 to 2.7-4.0 and 8.1-8.3 to 8.1-8.4 on the second.
+  - Other recordings move differently, so none of this is a rule: on the 2.1 recorded hours
+    proportional, touch and trade-through rose slightly on ETH/USD, and on a reviewer's 40
+    minutes proportional rose on BTC/USD and pro-rata fell on ETH/USD.
 - **Book rebuild against the venue.** The rebuilt book is compared with later REST snapshots
   at each snapshot's own exchange time: every level's size and every order id. In two live
   runs of this code on 2026-12-24 (local, not results) it was equal in 80 of 80 checks: 10
@@ -164,8 +223,17 @@ delay histogram, book-check match rates). It never contains prices, order ids or
 - **Order types come from the feed's `order_subtype`.** The meanings of 4, 5 and 6 were read
   from excerpts of Bitstamp's WebSocket page and from the REST page's description of
   maker-or-cancel orders ("In case it would be, the order is cancelled"), and they match
-  what every such order did in the recording. Other values are rare (1, 8 and 20: 10 of
-  244,010 orders in a reviewer's recordings) and are treated as plain limit orders.
+  what every such order did in the recording. Subtypes 1 and 2 are market orders (36 in the
+  first 2.1 recorded hours), handled by their price: 0 for a sell, 999999999.00 for a buy.
+  Other values are rare (8, 20 and 24: 6 orders in those hours) and are treated as plain
+  limit orders at the price they carry.
+- **Exchange-time order needs the print to arrive within 500 ms** of the order messages
+  around it. The latest seen was 168 ms; a later one is fed out of order and counted
+  (`reorder.late` in the session output). Inside one timestamp the models see the prints
+  first; the venue's own order inside a microsecond is not known.
+- **A market buy by value has no known size.** It fills a paper ask only through its prints
+  at worse prices, each counted in full. If a paper ask would have absorbed more of its value
+  than the real book did at that price, the difference is not modeled.
 - **Re-priced orders were never seen.** The feed allows a resting order to change price; in
   a reviewer's recordings none of 244,010 orders did (changes were executions or size
   reductions). The rules for it (it counts as an incoming order at its new price, once per

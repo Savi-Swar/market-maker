@@ -21,6 +21,7 @@ from market_maker.events import (
     Trade,
 )
 from market_maker.queue import MODELS
+from market_maker.stream import Reorder
 from tests.helpers import SPEC, filled, hold_agent, place
 
 B, S = Side.BID, Side.ASK
@@ -617,3 +618,101 @@ def test_two_crossing_orders_in_one_timestamp_both_count_without_order_informati
     assert filled(qo) == 9 and all(got[m] == 9 for m in L2_MODELS if m != "touch"), (got, filled(qo))
     assert got["touch"] == 10 and got["l3"] == 9
     assert filled(off) == 0 and filled(po) == 0
+
+
+# ---- market orders ---------------------------------------------------------------------------
+HUGE = 99_999_999_900  # the venue's price on a market buy: 999999999.00
+SUB_MARKET = 1
+
+
+def market_buy(ts: int, order: str) -> list[Event]:
+    """A market buy by value, as the venue sends it (seen live 2026-12-24): created with size
+    0 at a price above every ask, a report per execution (the execution price and what is
+    left), deleted with its average price and a rounding remainder, all in one timestamp.
+    It takes 2 from order 900 at 101 and 1 from order 901 at 102."""
+    orders: list[Event] = [
+        Add(ts, 7, B, HUGE, 0, SUB_MARKET),
+        Change(ts, 7, B, 101, 2, SUB_MARKET),
+        Delete(ts, 900, S, 101, 0),
+        Change(ts, 7, B, 102, 1, SUB_MARKET),
+        Change(ts, 901, S, 102, 4),
+        Delete(ts, 7, B, 101, 1, False),
+    ]
+    prints: list[Event] = [Trade(ts, ts, 101, 2, B, 7, 900), Trade(ts, ts + 1, 102, 1, B, 7, 901)]
+    later: list[Event] = [Add(ts + 1, 8, B, 98, 1)]
+    return {
+        "orders_first": [*orders, *prints, *later],
+        "prints_first": [*prints, *orders, *later],
+        "prints_late": [*orders, *later, *prints],
+    }[order]
+
+
+def test_market_buy_fills_us_through_its_prints_in_any_message_order() -> None:
+    # Our ask of 10 at 101 is behind order 900 (2). The buyer takes 900, then would take us
+    # at 101 before paying 102: the 1 it bought at 102 is ours. The rounding remainder is not.
+    for order in ("orders_first", "prints_first", "prints_late"):
+        ag, _, qo, po = with_variants()
+        everyone = [*ag.values(), qo, po]
+        for a in everyone:
+            place(a, S, 101, 10, active_ts=T0 + 1)
+        start = book((99, 5, 1), asks=((101, 2, 900), (102, 5, 901)))
+        eng = run([start, *market_buy(T0 + 2, order)], everyone)
+        got = fills(ag)
+        assert got["l3"] == 1 and got["touch"] == 10 and filled(qo) == 1, (order, got)
+        if order != "prints_late":  # see the next test
+            assert got["l2_back"] == 1 and got["l2_prop"] == 1 and filled(po) == 1, (order, got)
+        # the market order never rests, and its own lines are not anomalies
+        assert (eng.book.best_bid(), eng.book.level_qty(B, 99)) == (99, 5), order
+        assert (eng.book.best_ask(), eng.book.level_qty(S, 102)) == (102, 4), order
+        assert 7 not in eng.book.orders and not eng.book.aggressors
+        assert not eng.book.anomalies, (order, dict(eng.book.anomalies))
+
+
+def test_level_models_need_exchange_time_order_and_the_reorder_buffer_gives_it() -> None:
+    """Prints that arrive after order messages with a later exchange timestamp (a quarter of
+    real prints): a level model has already seen the level shrink, so it reads the print as
+    new volume at our price and counts the execution twice. With ids the print is matched to
+    the order it hit. The session's reorder buffer puts the print back in its place."""
+    start = book((99, 5, 1), asks=((101, 2, 900), (102, 5, 901)))
+    got = {}
+    for hold_us in (0, 500_000):
+        ag = all_agents()
+        for a in ag.values():
+            place(a, S, 101, 10, active_ts=T0 + 1)
+        ro = Reorder(hold_us)
+        events: list[Event] = [start]
+        arrival = 1_000_000
+        for e in market_buy(T0 + 2, "prints_late"):
+            arrival += 10_000  # 10 ms apart
+            assert not isinstance(e, (Snapshot, Gap))
+            ro.push(e, arrival)
+            events += [x for x, _ in ro.release(arrival)]
+        events += [x for x, _ in ro.release(None)]
+        run(events, list(ag.values()))
+        got[hold_us] = fills(ag)
+        assert ro.stats["late"] == (2 if hold_us == 0 else 0)
+    assert got[0]["l3"] == 1 and got[500_000]["l3"] == 1
+    assert (got[0]["l2_back"], got[0]["l2_prop"]) == (3, 3)  # 2 at our price counted again
+    assert (got[500_000]["l2_back"], got[500_000]["l2_prop"]) == (1, 1)
+
+
+def test_market_sell_takes_a_better_paper_bid_first() -> None:
+    # A market sell is created with its size at price 0. Our bid at 100 is better than the
+    # real best bid 99, so its 3 lots would have traded with us; its prints add nothing.
+    ag, _, qo, po = with_variants()
+    everyone = [*ag.values(), qo, po]
+    for a in everyone:
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    sell: list[Event] = [
+        Add(T0 + 2, 7, S, 0, 3, SUB_MARKET),
+        Change(T0 + 2, 1, B, 99, 2),
+        Delete(T0 + 2, 7, S, 99, 0),
+        sell_print(T0 + 2, 99, 3, passive=1, aggr=7),
+        Add(T0 + 3, 8, B, 98, 1),
+    ]
+    eng = run([book((99, 5, 1), asks=((102, 5, 900),)), *sell], everyone)
+    got = fills(ag)
+    assert got["l3"] == 3 and got["touch"] == 10, got
+    assert filled(qo) == 3  # no order information: the print at 99 is through our bid
+    assert filled(po) == 3  # sees the sell arrive; its print is then capped by its size
+    assert (eng.book.best_bid(), eng.book.level_qty(B, 99)) == (99, 2) and not eng.book.anomalies
