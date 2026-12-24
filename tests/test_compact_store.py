@@ -260,6 +260,21 @@ def test_guards_block_in_order(tmp_path: Path) -> None:
     )
 
 
+def test_default_limits_are_the_ones_agreed_for_the_mac(tmp_path: Path) -> None:
+    # 15 GB store cap, 20 GiB free-disk floor, AC power only (DECISIONS D-2)
+    assert Limits() == Limits(cap_bytes=15 * 10**9, min_free_bytes=20 * 2**30, allow_unknown_power=False)
+    f = Fake()
+    st = Store(tmp_path / "d", probes=f.probes())
+    f.free = 20 * 2**30 - 1
+    assert st.blocked() == "disk_floor"
+    f.free = 20 * 2**30
+    assert st.blocked() is None
+    assert st.blocked(used=15 * 10**9 - MARGIN_BYTES) == "store_cap"
+    assert st.blocked(used=15 * 10**9 - MARGIN_BYTES - 1) is None
+    f.power = "unknown"
+    assert st.blocked() == "power_unknown"
+
+
 def test_store_refuses_a_directory_inside_a_git_repository(tmp_path: Path) -> None:
     (tmp_path / "repo/.git").mkdir(parents=True)
     with pytest.raises(ValueError, match="inside the git repository"):
