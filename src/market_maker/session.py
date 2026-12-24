@@ -18,7 +18,7 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import IO, Any
 
-from market_maker.bitstamp import PAIRS, PairSpec, parse_record, parse_snapshot
+from market_maker.bitstamp import PAIRS, ChainCheck, PairSpec, orders_channel, parse_record, parse_snapshot
 from market_maker.book import Book
 from market_maker.config import Config, make_agents
 from market_maker.engine import PairEngine
@@ -130,6 +130,8 @@ class Session:
         self.checks: dict[str, list[dict[str, float]]] = {p: [] for p in cfg.pairs}
         self.delay_hist: dict[str, list[int]] = {p: [0] * (len(DELAY_EDGES_MS) + 1) for p in cfg.pairs}
         self.feed: Counter[str] = Counter()
+        self.chain = ChainCheck()
+        self.gap_reasons: dict[str, Counter[str]] = {p: Counter() for p in cfg.pairs}
         self.first_r = 0
         self.last_r = 0
         self.next_round = 0
@@ -176,13 +178,20 @@ class Session:
                 else:
                     self.checks[pair].append(compare_books(book, snap))
             return
+        if rec["c"] == "ws":
+            # counted here too, so a replay reports the same chain numbers as the live run
+            self.chain.broke(json.loads(rec["m"]))
         pair, ev = parse_record(rec, self.specs)
         if ev is None:
             return
         targets = list(self.engines) if (pair is None and isinstance(ev, Gap)) else [pair]
+        if isinstance(ev, Gap) and pair is None:
+            self.chain.reset()  # reconnect: every channel starts a new chain
         for p in targets:
             if p is None or p not in self.engines:
                 continue
+            if isinstance(ev, Gap):
+                self.gap_reasons[p][ev.reason] += 1
             eng = self.engines[p]
             lag = self.lagged[p]
             for e in self.seqs[p].push(ev):
@@ -213,6 +222,11 @@ class Session:
                 agg["min_order_id_jaccard"] = min(c["order_id_jaccard"] for c in ch)
             out["pairs"][p] = {
                 "sequencer": dict(self.seqs[p].stats),
+                "gaps": dict(self.gap_reasons[p]),
+                "chain": {
+                    "checked": self.chain.checked[orders_channel(p)],
+                    "breaks": self.chain.breaks[orders_channel(p)],
+                },
                 "delay_hist": self.delay_hist[p],
                 "book_checks": agg,
             }

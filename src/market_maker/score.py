@@ -248,7 +248,8 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
     for pair in pairs:
         checks = n_checks = 0.0
         min_j = 1.0
-        events = backwards = 0
+        events = backwards = chain_checked = chain_breaks = 0
+        gaps: dict[str, int] = {}
         for s in sessions:
             fp = s.final.get("feed", {}).get("pairs", {}).get(pair)
             if fp is None:
@@ -262,12 +263,21 @@ def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
             seq = fp.get("sequencer", {})
             events += int(seq.get("events", 0))
             backwards += int(seq.get("ts_backwards", 0))
+            chain = fp.get("chain", {})
+            chain_checked += int(chain.get("checked", 0))
+            chain_breaks += int(chain.get("breaks", 0))
+            for reason, n in fp.get("gaps", {}).items():
+                gaps[reason] = gaps.get(reason, 0) + int(n)
         out[pair] = {
             "book_checks": n_checks,
             "all_levels_match_mean": checks / n_checks if n_checks else None,
             "min_order_id_jaccard": min_j if n_checks else None,
             "events": events,
             "ts_backwards_frac": backwards / events if events else None,
+            "chain_checked": chain_checked,
+            "chain_breaks": chain_breaks,
+            "chain_breaks_per_million": 1e6 * chain_breaks / chain_checked if chain_checked else None,
+            "gaps": gaps,
         }
     return out
 

@@ -209,3 +209,25 @@ def test_recorder_plain_jsonl(tmp_path: Path) -> None:
     p = tmp_path / "x.jsonl"
     p.write_text('{"r": 1, "c": "ws", "m": "{}"}\n\n')
     assert list(read_records(p)) == [{"r": 1, "c": "ws", "m": "{}"}]
+
+
+# ---- missed-message detector ----------------------------------------------------------------
+def _chained(channel: str, eid: str, pre: str) -> dict[str, object]:
+    return {"channel": channel, "event": "order_created", "event_id": eid, "pre_event_id": pre, "data": {}}
+
+
+def test_chain_check_flags_a_missing_message_per_channel() -> None:
+    from market_maker.bitstamp import ChainCheck
+
+    c = ChainCheck()
+    a, b = "live_orders_btcusd", "live_orders_ethusd"
+    assert not c.broke(_chained(a, "e1", "e0"))  # first on its channel: nothing to compare
+    assert not c.broke(_chained(b, "x1", "x0"))  # channels chain separately
+    assert not c.broke(_chained(a, "e2", "e1"))
+    assert c.broke(_chained(a, "e4", "e3"))  # e3 was never delivered
+    assert not c.broke(_chained(a, "e5", "e4"))  # the chain goes on from the message we did get
+    assert not c.broke({"channel": "live_trades_btcusd", "event": "trade", "data": {}})  # no ids
+    assert (c.checked[a], c.breaks[a], c.checked[b], c.breaks[b]) == (3, 1, 0, 0)
+    c.reset()
+    assert not c.broke(_chained(a, "e9", "e7"))  # new connection: no predecessor
+    assert c.breaks[a] == 1

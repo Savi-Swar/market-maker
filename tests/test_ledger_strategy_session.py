@@ -202,3 +202,35 @@ def test_replay_is_deterministic(tmp_path: Path) -> None:
 
 def test_add_event_dataclass_is_hashable() -> None:
     assert {Add(1, 2, Side.BID, 3, 4)} == {Add(1, 2, Side.BID, 3, 4)}
+
+
+def test_session_reports_chain_breaks_and_gap_reasons() -> None:
+    from market_maker.config import Config
+    from market_maker.session import Session
+
+    def ws(r: int, eid: str, pre: str, pair: str = "btcusd") -> dict[str, object]:
+        m = {
+            "channel": f"live_orders_{pair}",
+            "event": "bts:noop",
+            "event_id": eid,
+            "pre_event_id": pre,
+            "data": {},
+        }
+        return {"r": r, "c": "ws", "m": json.dumps(m)}
+
+    s = Session(Config(), None)
+    for rec in [
+        ws(1, "a1", "a0"),
+        ws(2, "a2", "a1"),
+        {"r": 3, "c": "gap", "pair": "btcusd", "m": "chain_break"},
+        ws(3, "a4", "a3"),
+        ws(4, "b1", "b0", "ethusd"),
+        {"r": 5, "c": "gap", "pair": None, "m": "reconnect"},
+        ws(6, "a9", "a7"),  # first after the reconnect: not a break
+    ]:
+        s.feed_record(rec)
+    feed = s.feed_stats()["pairs"]
+    assert feed["btcusd"]["chain"] == {"checked": 2, "breaks": 1}
+    assert feed["btcusd"]["gaps"] == {"chain_break": 1, "reconnect": 1}
+    assert feed["ethusd"]["chain"] == {"checked": 0, "breaks": 0}
+    assert feed["ethusd"]["gaps"] == {"reconnect": 1}

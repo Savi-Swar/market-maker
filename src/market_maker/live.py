@@ -5,6 +5,13 @@ Per connection: subscribe to each pair's orders and trades channels; once both s
 are confirmed, fetch the order-level REST snapshot (the sequencer replays buffered events on
 top of it). On a disconnect or ``bts:request_reconnect`` a gap line is emitted and the
 connection is rebuilt. A book-check snapshot is fetched every ``check_s`` seconds.
+
+Missed messages: the orders channels chain each message to the one before (``ChainCheck``).
+A break emits a gap line for that pair, before the message that revealed it, and a new sync
+snapshot is fetched; the session drops every paper order of that pair, as for any gap.
+
+``stop`` (optional) is polled between messages; when it returns True the client returns as at
+``stop_at_us``. The recorder uses it to stop on battery power, a closed lid or a full disk.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from websockets.exceptions import ConnectionClosed
 from market_maker.bitstamp import (
     REST_BOOK_URL,
     WS_URL,
+    ChainCheck,
     channel_pair,
     subscribe_messages,
 )
@@ -42,8 +50,22 @@ async def run_live(
     on_record: OnRecord,
     stop_at_us: int,
     check_s: float = 900.0,
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
-    stats = {"connections": 0, "gaps": 0, "snapshots": 0, "checks": 0, "rest_errors": 0}
+    stats = {
+        "connections": 0,
+        "gaps": 0,
+        "snapshots": 0,
+        "checks": 0,
+        "rest_errors": 0,
+        "chain_checked": 0,
+        "chain_breaks": 0,
+    }
+    chain = ChainCheck()
+
+    def done() -> bool:
+        return now_us() >= stop_at_us or (stop is not None and stop())
+
     async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}) as client:
 
         async def sync_snapshots(pair: str) -> None:
@@ -74,25 +96,37 @@ async def run_live(
         try:
             async for ws in connect(WS_URL, max_size=2**24, ping_interval=20, open_timeout=20):
                 stats["connections"] += 1
+                chain.reset()
                 confirmed: dict[str, int] = {p: 0 for p in pairs}
                 tasks: list[asyncio.Task[None]] = []
                 try:
                     for p in pairs:
                         for m in subscribe_messages(p):
                             await ws.send(m)
+                    silent_s = 0.0
                     while True:
-                        left = (stop_at_us - now_us()) / 1e6
-                        if left <= 0:
+                        if done():
                             return stats
+                        left = (stop_at_us - now_us()) / 1e6
+                        wait = max(0.05, min(left, 5.0))
                         try:
-                            raw = await asyncio.wait_for(ws.recv(), timeout=min(left, 60))
+                            raw = await asyncio.wait_for(ws.recv(), timeout=wait)
                         except TimeoutError:
-                            if now_us() >= stop_at_us:
+                            silent_s += wait
+                            if done():
                                 return stats
-                            raise ConnectionClosed(None, None) from None
+                            if silent_s >= 60:  # a live feed is never silent this long
+                                raise ConnectionClosed(None, None) from None
+                            continue
+                        silent_s = 0.0
                         text = raw if isinstance(raw, str) else raw.decode()
-                        on_record({"r": now_us(), "c": "ws", "m": text})
                         msg = json.loads(text)
+                        if chain.broke(msg):
+                            cp = channel_pair(msg.get("channel", ""))
+                            on_record({"r": now_us(), "c": "gap", "pair": cp, "m": "chain_break"})
+                            if cp is not None and cp in confirmed:
+                                tasks.append(asyncio.create_task(sync_snapshots(cp)))
+                        on_record({"r": now_us(), "c": "ws", "m": text})
                         ev = msg.get("event")
                         if ev == "bts:subscription_succeeded":
                             cp = channel_pair(msg.get("channel", ""))
@@ -109,8 +143,10 @@ async def run_live(
                         t.cancel()
                 stats["gaps"] += 1
                 on_record({"r": now_us(), "c": "gap", "pair": None, "m": "reconnect"})
-                if now_us() >= stop_at_us:
+                if done():
                     return stats
         finally:
             check_task.cancel()
+            stats["chain_checked"] = sum(chain.checked.values())
+            stats["chain_breaks"] = sum(chain.breaks.values())
     return stats

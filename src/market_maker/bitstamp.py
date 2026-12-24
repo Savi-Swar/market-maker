@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -75,6 +76,42 @@ def channel_pair(channel: str) -> str | None:
         if channel.startswith(prefix):
             return channel[len(prefix) :]
     return None
+
+
+class ChainCheck:
+    """Missed-message detector for the orders channels.
+
+    Every ``live_orders`` message carries ``event_id`` and ``pre_event_id``; on one channel,
+    ``pre_event_id`` is the previous message's ``event_id`` (observed 2026-12-24: 156,121 of
+    156,121 consecutive messages; not in Bitstamp's public docs). A message whose
+    ``pre_event_id`` differs from the last ``event_id`` seen on its channel means something in
+    between was not delivered. The first message on a channel after ``reset`` has nothing to
+    compare with. Messages without the two fields (trades) are ignored.
+    """
+
+    def __init__(self) -> None:
+        self._last: dict[str, str] = {}
+        self.checked: Counter[str] = Counter()  # by channel
+        self.breaks: Counter[str] = Counter()
+
+    def reset(self) -> None:
+        """A new connection: the next message on each channel has no predecessor."""
+        self._last.clear()
+
+    def broke(self, msg: dict[str, Any]) -> bool:
+        eid, pre = msg.get("event_id"), msg.get("pre_event_id")
+        if not isinstance(eid, str) or not isinstance(pre, str):
+            return False
+        ch = str(msg.get("channel", ""))
+        last = self._last.get(ch)
+        self._last[ch] = eid
+        if last is None:
+            return False
+        self.checked[ch] += 1
+        if pre != last:
+            self.breaks[ch] += 1
+            return True
+        return False
 
 
 def _qty(d: dict[str, Any], key: str = "amount") -> int:

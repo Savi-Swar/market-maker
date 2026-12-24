@@ -29,7 +29,9 @@ maker with a clean adverse-selection breakdown is a valid result.
   unauthenticated subscriptions ("level2, level3, and full channels now require
   authentication"), see [DECISIONS.md](DECISIONS.md) D-1.
 - **L3 book** rebuilt from the feed: snapshot sync with buffered replay, aggressive orders held
-  aside until their timestamp settles, time priority per level. Checked against later REST
+  aside until their timestamp settles, time priority per level. Missed messages are detected from
+  the feed's own chain (each order message names the one before it): a break drops the pair's
+  paper orders and resyncs, and is counted. Checked against later REST
   snapshots at their own exchange time by a lagged shadow book.
 - **Queue simulator.** A paper order joins the back of its price level. Under the L3 rule it
   fills only after every order that was ahead of it is gone, when a print hits an order that

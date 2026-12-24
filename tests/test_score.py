@@ -40,6 +40,8 @@ def write_session(
         "pairs": {
             "btcusd": {
                 "sequencer": {"events": 1000, "ts_backwards": 5},
+                "chain": {"checked": 500_000, "breaks": 1},
+                "gaps": {"reconnect": 2},
                 "book_checks": {"n": 4, "all_levels_qty_match": 1.0, "min_order_id_jaccard": 0.99},
             }
         },
@@ -87,6 +89,9 @@ def test_pooled_metrics_and_gaps_are_ratios_of_sums(tmp_path: Path) -> None:
     assert "vs_l3" not in l3
     assert out["sessions"] == 2 and out["hours"] == 2.0
     assert out["feed"]["btcusd"]["book_checks"] == 8 and out["feed"]["btcusd"]["ts_backwards_frac"] == 0.005
+    fh = out["feed"]["btcusd"]
+    assert (fh["chain_checked"], fh["chain_breaks"], fh["chain_breaks_per_million"]) == (1_000_000, 2, 2.0)
+    assert fh["gaps"] == {"reconnect": 4}
 
 
 def test_killed_session_uses_its_last_round_and_skips_a_torn_line(tmp_path: Path) -> None:
