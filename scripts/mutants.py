@@ -18,6 +18,12 @@ from pathlib import Path
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
 SE = "src/market_maker/session.py"
+FV = "src/market_maker/fairvalue.py"
+FE = "src/market_maker/features.py"
+ST = "src/market_maker/strategy.py"
+ML = "src/market_maker/ml.py"
+C = "src/market_maker/config.py"
+SC = "src/market_maker/score.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
     (
@@ -162,6 +168,60 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         E,
         "a.ledger.fill(Fill(ts, o.side, o.px, qty, self.mid2_ts, a.model.name))",
         "a.ledger.fill(Fill(ts, o.side, o.px, qty, self._mid2(), a.model.name))",
+    ),
+    # ---- phase 2: fair value and its scorer comparison ----
+    (
+        "microprice leans the wrong way",
+        FV,
+        "micro = (b * qa + a * qb) / (qa + qb)",
+        "micro = (b * qb + a * qa) / (qa + qb)",
+    ),
+    ("strategy ignores the fair value", ST, "r_off += self.fair.offset_bps(ts, book)", "pass"),
+    ("stale forecast still used", FV, "if lat is None or ts - lat[0] > self.max_age_us:", "if lat is None:"),
+    (
+        "forecast not clipped",
+        FV,
+        "self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
+        "self._pred = raw",
+    ),
+    ("forecast skips standardizing", FV, "w * (v - m) / s for w, v, m, s", "w * v for w, v, m, s"),
+    (
+        "gap keeps the last feature sample",
+        FE,
+        "        self._live = False\n        self.latest = None",
+        "        self._live = False",
+    ),
+    ("feature name check dropped", FV, "if tuple(feature_names(cfg)) != spec.names:", "if False:"),
+    (
+        "fit reads rows after the cut",
+        ML,
+        "    tr = ts < until_ts\n    if int(tr.sum()) < 10",
+        "    tr = ts < until_ts + 10**18\n    if int(tr.sum()) < 10",
+    ),
+    (
+        "engine does not feed the sources",
+        E,
+        "for f in self.fair:\n            f.on_event(ev)",
+        "for f in ():\n            f.on_event(ev)",
+    ),
+    ("linear agent without a model", C, "if pair in cfg.linear_models:", "if cfg.linear_models:"),
+    (
+        "twin comparison pools unpaired sessions",
+        SC,
+        "if a is None or b is None:\n            rows.append((0.0,) * 8)\n            continue",
+        "if a is None and b is None:\n            rows.append((0.0,) * 8)\n            continue",
+    ),
+    (
+        "per-fill delta divides by notional",
+        SC,
+        '"adverse_60s_usd_per_fill_delta": adv / f - badv / bf if ok else None',
+        '"adverse_60s_usd_per_fill_delta": adv / n - badv / bn if ok else None',
+    ),
+    (
+        "twin is the agent itself",
+        SC,
+        'return f"{strat.split(\':\', 1)[0]}/{model}" if ":" in strat else None',
+        'return name if ":" in strat else None',
     ),
 ]
 
