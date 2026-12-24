@@ -16,6 +16,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+LV = "src/market_maker/live.py"
+SR = "src/market_maker/store.py"
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
 SE = "src/market_maker/session.py"
@@ -392,6 +394,222 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         '"val_skill": 1.0 - best / zero if zero > 0 else 0.0,',
         '"val_skill": best / zero if zero > 0 else 0.0,',
     ),
+    # ---- forward test: live client, missed-message chain, scorer, grader ----
+    (
+        "missed message writes a gap line",
+        LV,
+        'on_record({"r": now_us(), "c": "gap", "pair": cp, "m": "chain_break"})',
+        "pass",
+    ),
+    (
+        "missed message fetches a new snapshot",
+        LV,
+        "if cp is not None and cp in confirmed:\n                                tasks.append(asyncio.create_task(sync_snapshots(cp)))\n                        on_record(",
+        "if False:\n                                tasks.append(asyncio.create_task(sync_snapshots(cp)))\n                        on_record(",
+    ),
+    ("a new connection starts a new chain", LV, "                chain.reset()\n", ""),
+    (
+        "stop hook is polled",
+        LV,
+        "return now_us() >= stop_at_us or (stop is not None and stop())",
+        "return now_us() >= stop_at_us",
+    ),
+    (
+        "reconnect writes a gap for every pair",
+        LV,
+        'on_record({"r": now_us(), "c": "gap", "pair": None, "m": "reconnect"})',
+        "pass",
+    ),
+    ("sync snapshot after both subscriptions", LV, "if confirmed[cp] == 2:", "if confirmed[cp] == 3:"),
+    ("chain: a mismatch is a break", W, "if pre != last:", "if False:"),
+    ("chain: channels chain separately", W, 'ch = str(msg.get("channel", ""))', 'ch = ""'),
+    (
+        "chain: a null predecessor is a break",
+        W,
+        "if not isinstance(eid, str):\n            return False",
+        "if not isinstance(eid, str) or not isinstance(pre, str):\n            return False",
+    ),
+    (
+        "chain: goes on from the message received",
+        W,
+        "self._last[ch] = eid",
+        "self._last[ch] = pre if isinstance(pre, str) else eid",
+    ),
+    (
+        "session starts a new chain on reconnect",
+        SE,
+        "self.chain.reset()  # reconnect: every channel starts a new chain",
+        "pass",
+    ),
+    ("session counts gap reasons", SE, "self.gap_reasons[p][ev.reason] += 1", "pass"),
+    (
+        "scorer: bps of notional",
+        SC,
+        "return None if den <= 0 else 1e4 * num / den",
+        "return None if den <= 0 else num / den",
+    ),
+    ("scorer: net P&L subtracts fees", SC, "_bps(pre - fee, notional)", "_bps(pre + fee, notional)"),
+    (
+        "scorer: gap over the sessions that ran both",
+        SC,
+        "both = [s for s in sessions if name in s.agents.get(pair, {}) and ref in s.agents.get(pair, {})]",
+        "both = list(sessions)",
+    ),
+    (
+        "scorer: fill ratio is model over L3",
+        SC,
+        '"fill_ratio": None if n_ref <= 0 else n_m / n_ref,',
+        '"fill_ratio": None if n_ref <= 0 else n_ref / max(n_m, 1e-9),',
+    ),
+    (
+        "scorer: P&L gap sign",
+        SC,
+        '"pnl_gap_bps": _bps(p_m - p_ref, n_ref),',
+        '"pnl_gap_bps": _bps(p_ref - p_m, n_ref),',
+    ),
+    (
+        "scorer: each markout horizon reads its own sum",
+        SC,
+        '_bps(_sum(sessions, pair, name, "adverse_usd", h), notional)',
+        '_bps(_sum(sessions, pair, name, "adverse_usd", "60"), notional)',
+    ),
+    ("scorer: select by commit", SC, "if commit is not None and s.commit != commit:", "if False:"),
+    (
+        "scorer: select by start time",
+        SC,
+        "if since_unix is not None and s.started_unix < since_unix:",
+        "if False:",
+    ),
+    (
+        "scorer: select by end time",
+        SC,
+        "if until_unix is not None and s.started_unix >= until_unix:",
+        "if False:",
+    ),
+    ("scorer: select by length", SC, "if s.hours < min_hours:", "if False:"),
+    ("scorer: a killed session is not complete", SC, 'complete = kind == "final"', "complete = True"),
+    ("scorer: hours from the wall clock", SC, 'get("wall_s", 0.0)) / 3600.0', 'get("wall_s", 0.0)) / 60.0'),
+    (
+        "scorer: interval is the 2.5th to 97.5th percentile",
+        SC,
+        "return (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])",
+        "return (vals[0], vals[-1])",
+    ),
+    (
+        "scorer: chain breaks per million",
+        SC,
+        "1e6 * chain_breaks / chain_checked if chain_checked else None",
+        "1e3 * chain_breaks / chain_checked if chain_checked else None",
+    ),
+    (
+        "scorer: book checks weighted by their count",
+        SC,
+        'checks += n * float(bc.get("all_levels_qty_match", 0.0) if n else 0.0)',
+        'checks += float(bc.get("all_levels_qty_match", 0.0) if n else 0.0)',
+    ),
+    (
+        "scorer: lowest id overlap",
+        SC,
+        'min_j = min(min_j, float(bc.get("min_order_id_jaccard", 1.0)))',
+        'min_j = max(min_j, float(bc.get("min_order_id_jaccard", 1.0)))',
+    ),
+    ("grader: lower bound is inclusive", SC, 'val >= c["lo"]', 'val > c["lo"]'),
+    ("grader: upper bound is inclusive", SC, 'val <= c["hi"]', 'val < c["hi"]'),
+    (
+        "grader: a missing value is no_data",
+        SC,
+        '"result": "no_data" if ok is None else ("pass" if ok else "fail"),',
+        '"result": "pass" if ok is None or ok else "fail",',
+    ),
+    (
+        "grader: identity needs at least one session",
+        SC,
+        'ok: bool | None = bool(val) and out.get("sessions", 0) > 0',
+        "ok: bool | None = bool(val)",
+    ),
+    (
+        "grader: identity reads every agent",
+        SC,
+        'val = all(a.get("identity_ok", False) for p in',
+        'val = any(a.get("identity_ok", False) for p in',
+    ),
+    # ---- coverage of a span that never ended ----
+    ("span open is put on record", SR, 'store.log({"kind": "open", "start_us": start})', "pass"),
+    (
+        "each closed file is put on record",
+        SR,
+        '"kind": "file",\n                "span_start_us": self.start,',
+        '"kind": "filed",\n                "span_start_us": self.start,',
+    ),
+    ("file line counts its own records", SR, '"records": self.file_records,', '"records": self.records,'),
+    ("file line starts at its first record", SR, "        self.file_first = t\n", ""),
+    (
+        "a span that ended cleanly is not counted twice",
+        SR,
+        'if o.get("kind") != "open" or start in ended:',
+        'if o.get("kind") != "open":',
+    ),
+    (
+        "unterminated span ends at its last closed file",
+        SR,
+        '"end_us": max((int(x["last_us"]) for x in fs), default=start),',
+        '"end_us": max((int(x["first_us"]) for x in fs), default=start),',
+    ),
+    (
+        "unterminated span reads only its own files",
+        SR,
+        'x.get("kind") == "file" and int(x["span_start_us"]) == start]',
+        'x.get("kind") == "file"]',
+    ),
+    # ---- recorder guards and the compact container ----
+    (
+        "recorder stops on battery",
+        SR,
+        'if power == "battery":\n            return "battery"',
+        'if False:\n            return "battery"',
+    ),
+    (
+        "recorder stops when power is unknown",
+        SR,
+        'if power != "ac" and not self.limits.allow_unknown_power:',
+        "if False:",
+    ),
+    ("recorder stops when the lid closes", SR, "if self.probes.lid_closed():", "if False:"),
+    (
+        "recorder stops under the free-disk floor",
+        SR,
+        "if self.probes.free(self.root) < self.limits.min_free_bytes:",
+        "if False:",
+    ),
+    (
+        "recorder stops at the store cap",
+        SR,
+        ">= self.limits.cap_bytes - MARGIN_BYTES:",
+        ">= self.limits.cap_bytes * 1000:",
+    ),
+    ("store cap is 15 GB", SR, "cap_bytes: int = 15 * GB", "cap_bytes: int = 150 * GB"),
+    ("free-disk floor is 20 GiB", SR, "min_free_bytes: int = 20 * GIB", "min_free_bytes: int = 2 * GIB"),
+    ("store refuses a directory inside a git repository", SR, "if repo is not None:", "if False:"),
+    ("a sleep ends the span", SR, 'self.reason = "sleep"  # the process was frozen: the Mac slept', "pass"),
+    (
+        "a sleep span ends at its last line",
+        SR,
+        'end = max(span.last_r, span.start) if span.reason == "sleep" else clock()',
+        "end = clock()",
+    ),
+    (
+        "guards are checked while recording",
+        SR,
+        "self.reason = self.store.blocked(self.base_used + self.closed_bytes + self.writer.bytes_written)",
+        "self.reason = None",
+    ),
+    (
+        "every span starts with the gap marker",
+        SR,
+        'self.on_record({"r": start, "c": "gap", "pair": None, "m": "recorder_start"})',
+        "pass",
+    ),
+    ("files rotate", SR, "if r >= self.next_rotate:", "if False:"),
 ]
 
 
@@ -410,7 +628,11 @@ def main() -> int:
             tf.extractall(work, filter="data")
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         survivors = []
-        for name, rel, old, new in MUTANTS:
+        # arguments: run only the mutants of source files whose path contains one of them
+        # (for working on one module; the claim in the README is the whole list)
+        only = sys.argv[1:]
+        chosen = [m for m in MUTANTS if not only or any(o in m[1] for o in only)]
+        for name, rel, old, new in chosen:
             path = work / rel
             pristine = path.read_text()
             if pristine.count(old) != 1:
@@ -457,7 +679,8 @@ def main() -> int:
                 print(f"SURVIVED  {name}", flush=True)
             else:
                 print(f"killed    {name}  ({failed[0] if failed else 'rc=' + str(p.returncode)})", flush=True)
-        print(f"killed {len(MUTANTS) - len(survivors)} of {len(MUTANTS)}")
+        part = "" if len(chosen) == len(MUTANTS) else f" (subset of {len(MUTANTS)}: {' '.join(only)})"
+        print(f"killed {len(chosen) - len(survivors)} of {len(chosen)}{part}")
         return 1 if survivors else 0
 
 

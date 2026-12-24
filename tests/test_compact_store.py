@@ -260,6 +260,21 @@ def test_guards_block_in_order(tmp_path: Path) -> None:
     )
 
 
+def test_default_limits_are_the_ones_agreed_for_the_mac(tmp_path: Path) -> None:
+    # 15 GB store cap, 20 GiB free-disk floor, AC power only (DECISIONS D-2)
+    assert Limits() == Limits(cap_bytes=15 * 10**9, min_free_bytes=20 * 2**30, allow_unknown_power=False)
+    f = Fake()
+    st = Store(tmp_path / "d", probes=f.probes())
+    f.free = 20 * 2**30 - 1
+    assert st.blocked() == "disk_floor"
+    f.free = 20 * 2**30
+    assert st.blocked() is None
+    assert st.blocked(used=15 * 10**9 - MARGIN_BYTES) == "store_cap"
+    assert st.blocked(used=15 * 10**9 - MARGIN_BYTES - 1) is None
+    f.power = "unknown"
+    assert st.blocked() == "power_unknown"
+
+
 def test_store_refuses_a_directory_inside_a_git_repository(tmp_path: Path) -> None:
     (tmp_path / "repo/.git").mkdir(parents=True)
     with pytest.raises(ValueError, match="inside the git repository"):
@@ -334,6 +349,45 @@ def test_record_ends_spans_on_guards_and_logs_coverage(tmp_path: Path) -> None:
     )
     assert cov["gaps"][1]["after"] == "sleep" and cov["gaps"][1]["hours"] >= 3.0
     assert abs(cov["total_hours"] - sum(cov["hours_by_utc_day"].values())) < 1e-9
+
+
+def test_a_span_that_never_ended_is_counted_to_its_last_closed_file(tmp_path: Path) -> None:
+    from market_maker.store import _Span
+
+    f = Fake()
+    st = Store(tmp_path / "d", Limits(), f.probes())
+    feed = [r for r in make_feed(9, 400) if r["c"] == "ws"]
+    span = _Span(st, f.t, rotate_s=60, guard_s=30, should_quit=None)
+    for rec in feed[:150]:  # two whole files and part of a third, then the process is killed
+        f.t += SEC
+        span.on_record({**rec, "r": f.t})
+    span.writer.flush()
+    lines = list(st.coverage_lines())
+    assert [x["kind"] for x in lines] == ["open", "file", "file"]
+    assert lines[0] == {"kind": "open", "start_us": T0}
+    cov = coverage_summary(lines)
+    (got,) = cov["spans"]
+    assert got["reason"] == "unterminated" and got["start_us"] == T0
+    # counted to the last line of the second file; the third file's 31 lines are left out
+    assert got["end_us"] == T0 + 120 * SEC - SEC and got["records"] == 120
+    assert abs(cov["total_hours"] - 119 / 3600) < 1e-12
+    closed = [x for x in lines if x["kind"] == "file"]
+    assert [x["records"] for x in closed] == [60, 60] and [x["path"] for x in closed] == span.files[:2]
+    for x in closed:
+        recs = list(read_records(st.root / x["path"]))
+        assert len(recs) == x["records"] and recs[0]["r"] == x["first_us"] and recs[-1]["r"] == x["last_us"]
+        assert (st.root / x["path"]).stat().st_size == x["bytes"]
+    # a later clean span: the gap between them is listed, and the clean span is not doubled
+    f.t += 3600 * SEC
+    nxt = _Span(st, f.t, rotate_s=60, guard_s=30, should_quit=None)
+    for rec in feed[:10]:
+        f.t += SEC
+        nxt.on_record({**rec, "r": f.t})
+    nxt.close()
+    st.log({"kind": "span", "start_us": nxt.start, "end_us": f.t, "reason": "end", "records": 11, "bytes": 1})
+    cov = coverage_summary(list(st.coverage_lines()))
+    assert [s["reason"] for s in cov["spans"]] == ["unterminated", "end"]
+    assert cov["gaps"][0]["after"] == "unterminated" and cov["gaps"][0]["from_us"] == T0 + 119 * SEC
 
 
 def test_coverage_splits_hours_across_utc_days() -> None:

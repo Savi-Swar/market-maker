@@ -34,6 +34,9 @@ def write_session(
     wall_s: float = 3600.0,
     final: bool = True,
     torn: bool = False,
+    checks: int = 4,
+    match: float = 1.0,
+    jaccard: float = 0.99,
 ) -> Path:
     feed = {
         "wall_s": wall_s,
@@ -42,7 +45,7 @@ def write_session(
                 "sequencer": {"events": 1000, "ts_backwards": 5},
                 "chain": {"checked": 500_000, "breaks": 1},
                 "gaps": {"reconnect": 2},
-                "book_checks": {"n": 4, "all_levels_qty_match": 1.0, "min_order_id_jaccard": 0.99},
+                "book_checks": {"n": checks, "all_levels_qty_match": match, "min_order_id_jaccard": jaccard},
             }
         },
     }
@@ -146,8 +149,6 @@ def test_score_cli(tmp_path: Path) -> None:
 
 
 def test_grade_bands_pass_fail_and_no_data(tmp_path: Path) -> None:
-    from market_maker.score import grade
-
     s1 = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1), "naive/touch": agent(200, 2)})
     s2 = write_session(tmp_path / "b.jsonl", {"naive/l3": agent(300, -3), "naive/touch": agent(600, 0)})
     out = score([s for s in (load_session(s1), load_session(s2)) if s], reps=50)
@@ -246,3 +247,94 @@ def test_fair_value_agent_is_compared_with_its_plain_mid_twin(tmp_path: Path) ->
     }
     got = {r["id"]: r["result"] for r in grade(out, bands)["claims"]}
     assert got == {"f1": "pass", "f2": "fail", "f3": "no_data"}
+
+
+def test_gap_uses_only_the_sessions_that_ran_both_agents(tmp_path: Path) -> None:
+    # session 2 has no touch agent: its 300 of L3 notional is not part of the comparison
+    s1 = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1), "naive/touch": agent(200, 2)})
+    s2 = write_session(tmp_path / "b.jsonl", {"naive/l3": agent(300, -3)}, started=2000)
+    out = score([s for s in (load_session(s1), load_session(s2)) if s], reps=50)
+    gap = out["pairs"]["btcusd"]["naive/touch"]["vs_l3"]
+    assert gap["fill_ratio"] == 2.0  # 200 / 100, not 200 / 400
+    assert abs(gap["pnl_gap_bps"] - 100.0) < 1e-9  # (2 - 1) / 100
+    assert out["pairs"]["btcusd"]["naive/touch"]["sessions"] == 1
+    assert out["pairs"]["btcusd"]["naive/l3"]["sessions"] == 2
+
+
+def test_each_markout_horizon_reads_its_own_sum(tmp_path: Path) -> None:
+    a = agent(1000, 0)
+    a["adverse_usd"] = {"1": -1.0, "10": -2.0, "60": -3.0}
+    out = score(
+        [s for s in [load_session(write_session(tmp_path / "a.jsonl", {"naive/l3": a}))] if s], reps=10
+    )
+    m = out["pairs"]["btcusd"]["naive/l3"]
+    got = (m["adverse_1s_bps"], m["adverse_10s_bps"], m["adverse_60s_bps"])
+    assert all(abs(g - w) < 1e-9 for g, w in zip(got, (-10.0, -20.0, -30.0), strict=True)), got
+
+
+def test_interval_is_the_central_95_percent() -> None:
+    import random
+
+    from market_maker.score import _interval
+
+    vals = [float(i) for i in range(1001)]
+    random.Random(1).shuffle(vals)
+    assert _interval(vals, 1001) == (25.0, 975.0)
+    assert _interval([1.0] * 400, 1001) == (None, None)  # under half the replicates gave a value
+
+
+def test_feed_health_pools_book_checks_and_keeps_the_worst_id_overlap(tmp_path: Path) -> None:
+    files = [
+        write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1)}, checks=4, match=1.0, jaccard=0.99),
+        write_session(
+            tmp_path / "b.jsonl",
+            {"naive/l3": agent(100, 1)},
+            started=2000,
+            checks=12,
+            match=0.5,
+            jaccard=0.95,
+        ),
+        write_session(tmp_path / "c.jsonl", {"naive/l3": agent(100, 1)}, started=3000, jaccard=0.97),
+    ]
+    feed = score([s for s in map(load_session, files) if s], reps=10)["feed"]["btcusd"]
+    assert feed["book_checks"] == 20 and feed["min_order_id_jaccard"] == 0.95
+    assert abs(feed["all_levels_match_mean"] - (4 * 1.0 + 12 * 0.5 + 4 * 1.0) / 20) < 1e-12
+    assert feed["chain_checked"] == 1_500_000 and feed["chain_breaks"] == 3
+    assert abs(feed["chain_breaks_per_million"] - 2.0) < 1e-9
+
+
+def test_grade_bounds_are_inclusive_and_identity_reads_every_agent(tmp_path: Path) -> None:
+    s1 = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1), "naive/touch": agent(200, 2)})
+    out = score([s for s in [load_session(s1)] if s], reps=10)
+    v = out["pairs"]["btcusd"]["naive/l3"]["pnl_prefee_bps"]
+    assert abs(v - 100.0) < 1e-9
+    claim = {"pair": "btcusd", "agent": "naive/l3", "metric": "pnl_prefee_bps"}
+    bands = {
+        "claims": [
+            {"id": "at_hi", **claim, "hi": v},
+            {"id": "at_lo", **claim, "lo": v},
+            {"id": "above_hi", **claim, "hi": v - 1e-6},
+            {"id": "below_lo", **claim, "lo": v + 1e-6},
+            {"id": "identity", "kind": "identity"},
+        ]
+    }
+    got = {r["id"]: r["result"] for r in grade(out, bands)["claims"]}
+    assert got == {
+        "at_hi": "pass",
+        "at_lo": "pass",
+        "above_hi": "fail",
+        "below_lo": "fail",
+        "identity": "pass",
+    }
+    # one agent whose attribution did not add up: the identity claim fails
+    bad = agent(200, 2)
+    bad["identity_ok"] = False
+    s2 = write_session(tmp_path / "b.jsonl", {"naive/l3": agent(100, 1), "naive/touch": bad})
+    out2 = score([s for s in [load_session(s2)] if s], reps=10)
+    assert grade(out2, {"claims": [{"id": "identity", "kind": "identity"}]})["claims"][0]["result"] == "fail"
+    assert out2["pairs"]["btcusd"]["naive/touch"]["identity_ok"] is False
+    # no session at all: nothing was checked, so it is not a pass
+    assert (
+        grade(score([], reps=10), {"claims": [{"id": "identity", "kind": "identity"}]})["claims"][0]["result"]
+        == "fail"
+    )

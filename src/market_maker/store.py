@@ -191,17 +191,35 @@ class _Span:
         self.last_guard = start
         self.last_poll = start
         self.reason: str | None = None
+        self.file_first = start
+        self.file_records = 0
         self.writer = self._open(start)
+        # written first, so a span that never ends (kill -9, power loss) is still on record
+        store.log({"kind": "open", "start_us": start})
         self.on_record({"r": start, "c": "gap", "pair": None, "m": "recorder_start"})
 
     def _open(self, t: int) -> CompactWriter:
         path = self.store.new_path(t)
         self.files.append(str(path.relative_to(self.store.root)))
+        self.file_first = t
+        self.file_records = 0
         return CompactWriter(path)
 
     def close(self) -> None:
+        """Closes the current file and puts it on record (once per file: at rotation and at the end)."""
         self.writer.close()
         self.closed_bytes += self.writer.bytes_written
+        self.store.log(
+            {
+                "kind": "file",
+                "span_start_us": self.start,
+                "path": self.files[-1],
+                "first_us": self.file_first,
+                "last_us": self.last_r,
+                "records": self.file_records,
+                "bytes": self.writer.bytes_written,
+            }
+        )
 
     def on_record(self, rec: dict[str, Any]) -> None:
         r = int(rec["r"])
@@ -211,6 +229,7 @@ class _Span:
             self.next_rotate = r + self.rotate_us
         self.writer.write(rec)
         self.records += 1
+        self.file_records += 1
         self.last_r = r
 
     def stop(self) -> bool:
@@ -298,8 +317,31 @@ def coverage_summary(lines: list[dict[str, Any]], min_gap_s: float = 1.0) -> dic
 
     A train/test split must not put a test window across a gap: pick windows inside ``spans``.
     Reconnects inside a span (a few seconds each) are counted per span in ``reconnects``.
+
+    A span with an ``open`` line and no ``span`` line never ended cleanly (it is still running,
+    or the process was killed or lost power). It is counted up to the end of its last closed
+    file, with the reason ``unterminated``; its last, partly written file is not counted.
     """
-    spans = sorted((x for x in lines if x.get("kind") == "span"), key=lambda x: int(x["start_us"]))
+    spans = [x for x in lines if x.get("kind") == "span"]
+    ended = {int(s["start_us"]) for s in spans}
+    for o in lines:
+        start = int(o.get("start_us", 0))
+        if o.get("kind") != "open" or start in ended:
+            continue
+        fs = [x for x in lines if x.get("kind") == "file" and int(x["span_start_us"]) == start]
+        spans.append(
+            {
+                "kind": "span",
+                "start_us": start,
+                "end_us": max((int(x["last_us"]) for x in fs), default=start),
+                "reason": "unterminated",
+                "records": sum(int(x["records"]) for x in fs),
+                "bytes": sum(int(x["bytes"]) for x in fs),
+                "files": [x["path"] for x in fs],
+                "client": {},
+            }
+        )
+    spans.sort(key=lambda x: int(x["start_us"]))
     pauses = sorted((x for x in lines if x.get("kind") == "pause"), key=lambda x: int(x["t_us"]))
     days: dict[str, float] = {}
     for s in spans:
