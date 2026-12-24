@@ -1,0 +1,169 @@
+# Decisions
+
+Each decision has the default the code uses now, the alternatives, and a one-line reason.
+Work proceeds on the defaults. **Strategy decisions are Savi's** (marked S): they are
+"proposed" until Savi signs the line. Measurement and plumbing decisions (marked M) are
+proposed by the build session; Savi may overrule any of them. A changed decision is recorded
+here with its date, and, if it touches a frozen prediction, in a dated addendum under `prereg/`.
+
+Savi's strategy work starts after the Akuna test on 2027-01-09. Control batches these
+sign-offs to Savi.
+
+---
+
+## Venue, data and host
+
+### D-1 Venue: Bitstamp public WebSocket v2 (M)
+
+- **Default:** Bitstamp `live_orders_<pair>` (order_created / order_changed / order_deleted, each
+  with the order id) and `live_trades_<pair>` (prints with buy and sell order ids), plus the
+  REST `order_book/<pair>/?group=2` (every resting order with its id). No account, no key.
+- **Checked 2026-12-24:** Coinbase Exchange `full` (and `level3`) on wss://ws-feed.exchange.coinbase.com
+  answered an unauthenticated subscribe with "Failed to subscribe", reason "level2, level3, and
+  full channels now require authentication". Using it would need an account and API key, which
+  needs Savi's own words.
+- **Alternatives:** Kraken WebSocket v2 `level3` (needs an auth token); Bitfinex raw books `R0`
+  (order-level but its public trades carry no order ids, so a print cannot be tied to a resting
+  order); Coinbase with an account (Savi's call).
+- **Why:** of the free, no-account feeds found, Bitstamp's is the only one where every print names
+  both orders, which is what an exact queue position needs. Measured on 2026-12-24: about 230
+  order adds a second on BTC/USD, and the rebuilt book equalled 10 of 10 REST snapshots.
+- Savi: ______
+
+### D-2 Data terms: publish aggregates only (M)
+
+- **Default:** raw messages are never committed, never put in artifacts, never printed in public
+  logs. Recording to disk (`--record`) is for local debugging only and stays gitignored; the
+  forward test does not record. Outputs hold aggregates of our own paper agents and feed-health
+  counts, with no prices, order ids or book levels (pinned by
+  `test_session_output_holds_no_raw_market_data`).
+- **Terms read 2026-12-24:** Bitstamp's API page offers a data license for redistribution and
+  commercial use (partners@bitstamp.net); I found no statement on personal, non-commercial
+  recording, so nothing raw is published. REST limits: 400 requests a second, 10,000 per 10
+  minutes; we make about 4 REST calls an hour per pair, plus up to 5 per reconnect. The WebSocket may send
+  `bts:request_reconnect`; we reconnect and resync.
+- Savi: ______
+
+### D-3 Host for the forward test: this repo's scheduled workflow (M)
+
+- **Default:** a GitHub Actions workflow in this public repo runs one live session at a time
+  (`concurrency: forward`, about 320 minutes, under the 340-minute command cap), every 6 hours,
+  and commits each session's aggregate JSON to the `forward-results` branch. The job is green
+  whatever the session's exit code, so failures do not email Savi; the exit code is data.
+- **Alternatives:** `~/Projects/bin/offload` dispatched from the Mac (needs the Mac awake and on
+  AC every 6 hours for weeks; it is often on battery or asleep); the Mac itself on AC (same
+  problem, plus it shares the machine with timing work).
+- **Why:** independent of the laptop, free for public repos, one runner slot out of the
+  account's 20, and no new accounts. Gaps between sessions (scheduler delay) are measured and
+  reported as coverage.
+- Savi: ______
+
+---
+
+## Strategy (Savi's calls)
+
+### D-4 Instruments (S)
+
+- **Proposed:** BTC/USD and ETH/USD, both run, scored pooled and per pair.
+- **Alternatives:** BTC/USD only; add a wider-spread pair (spread in bps is far larger than
+  BTC's one cent, so spread capture is not negligible).
+- **Why:** the two most liquid Bitstamp USD pairs, one-tick spreads most of the time, so queue
+  position is what decides fills, which is the fill-model question.
+- Savi: ______
+
+### D-5 Lot size and inventory cap (S)
+
+- **Proposed:** 0.001 BTC and 0.02 ETH per quote (about 50 USD), at most 5 lots long or short.
+- **Alternatives:** 0.0002 BTC (the venue's stated minimum); a notional-based lot.
+- **Why:** above the 10 USD minimum, small next to typical top-of-book size, so the no-impact
+  assumption is reasonable.
+- Savi: ______
+
+### D-6 Fair value (S)
+
+- **Proposed:** the mid, (best bid + best ask) / 2, for quoting and for markouts.
+- **Alternatives:** microprice (size-weighted mid); a short-horizon trade-flow-adjusted mid.
+- Savi: ______
+
+### D-7 Control strategy 1: naive touch-joining (S)
+
+- **Proposed:** quote the best bid and best ask with one lot, no skew; requote when the top of
+  book moves (at most once per 100 ms per side) and once a second otherwise.
+- Savi: ______
+
+### D-8 Control strategy 2: Avellaneda-Stoikov (S)
+
+- **Proposed:** the stationary form in basis points of the mid: reservation price
+  `m - q gamma sigma^2 tau`, total spread `gamma sigma^2 tau + (2/gamma) ln(1 + gamma/k)`, with
+  q in lots, sigma the EWMA volatility of 1-second mid log returns (half-life 300 s, 60-sample
+  warm-up), gamma = 0.05 per lot per bp, k = 1.5 per bp, tau = 60 s; move an order only when the
+  wanted price differs by more than 0.25 bp; never cross the book.
+- **Why:** gamma gives about 1 bp of skew per lot at typical BTC volatility; k puts the quotes
+  about 1 bp from the mid, so this control sits behind the touch where naive sits at it.
+- Savi: ______
+
+### D-9 When to pull quotes (S)
+
+- **Proposed:** no quotes while the book is crossed or not synced; on a feed gap every paper
+  order is withdrawn at once (its queue position is unknown) and the strategy requotes after
+  the next snapshot sync. No other pulling rules in the controls.
+- **Alternatives:** pull on large prints, on volatility spikes, or ahead of scheduled news.
+- Savi: ______
+
+### D-10 Savi's strategy (S, open)
+
+- To decide after 2027-01-09: fair value, spread, inventory skew, quote-pulling rules,
+  instrument. It runs as a new agent beside the controls, under every fill model, with its own
+  prediction file frozen before its forward test.
+- Savi: ______
+
+---
+
+## Measurement
+
+### D-11 Order latency (M)
+
+- **Default:** 100 ms from decision to the order resting at the venue, and the same for a
+  cancel to take effect (fills can happen while a cancel is in flight; they are counted).
+  L3 sensitivity agents run at 10 ms and 500 ms.
+- **Why:** a cloud machine far from the venue; Bitstamp's feed arrived 100 to 200 ms after its
+  exchange timestamps on the local smoke run (clock offset included).
+- Savi: ______
+
+### D-12 Attribution horizon and markouts (M)
+
+- **Default:** markouts at 1 s, 10 s and 60 s against the mid; the exact three-way split uses
+  60 s (adverse selection = the 60 s markout; inventory = what holding the position earned
+  after that). A markout running past the session end is marked at the end mid and counted.
+- Savi: ______
+
+### D-13 Crossing orders that rest in the real book (M)
+
+- **Default:** an incoming order that crosses only our paper quote (it rests in the real book)
+  fills us, as a plain limit order would. An L3 sensitivity agent (`l3:aggr-only`) fills only
+  from orders that were aggressive in the real book, which is what would happen if every such
+  order were post-only.
+- **Why:** the feed cannot say whether an order was post-only; the default is the conservative
+  choice for a market maker (adverse fills are counted), and the variant bounds it.
+- Savi: ______
+
+### D-14 Fill models compared (M)
+
+- **Default:** L3 exact (the truth), and five L2 approximations: back of queue with cancels
+  assumed behind us, proportional cancels, fill on touch, pro-rata, trade-through only. Exact
+  rules are in `src/market_maker/queue.py`; each has a test that fails if the rule changes.
+- Savi: ______
+
+### D-15 Fees (M)
+
+- **Default:** maker fee on traded notional at Bitstamp's public schedule: 30 bps at the base
+  tier (under 10,000 USD of 30-day volume) and 0 bps at the top tier (over 1 bn USD), both
+  reported, plus the pre-fee P&L. Read 2026-12-24 through excerpts of
+  bitstamp.net/fee-schedule/; to confirm on the page itself.
+- Savi: ______
+
+### D-16 Sessions (M)
+
+- **Default:** each session starts flat, runs about 320 minutes, and marks any inventory left at
+  the end at the mid (no simulated flattening cost). Inventory does not carry across sessions.
+- Savi: ______

@@ -1,13 +1,33 @@
 # market-maker
 
-Paper market maker on a public order-level crypto feed. Paper only: no real orders, ever.
+Paper market maker on Bitstamp's public order-level feed: exact queue simulation (L3) beside
+L2 approximations, and exact P&L attribution. Paper only: no real orders, ever.
 
 ## Commands
 
 - Install: `uv sync`
-- All checks: `make check` (lint, mypy, pytest, frozen-prediction check)
-- Deploy: none
+- All checks (run before every push; the pre-push hook runs it): `make check`
+- Lint / format: `uv run ruff check . && uv run ruff format --check .` (fix: `make fmt`)
+- Types: `uv run mypy` · Tests: `uv run pytest` · Frozen predictions: `uv run python scripts/check_frozen.py`
+- Hooks: `uv run pre-commit install && uv run pre-commit install --hook-type pre-push`
+- Live session: `uv run market-maker live --minutes 30 --out results/local/x.jsonl`
+- Local recording (never committed): `--record scratch/raw.jsonl.zst`; replay: `uv run market-maker replay <file> --out <out>`
+- Local steps go through `~/Projects/bin/guarded <cmd>` (BENCH-PROTOCOL.md).
+- Deploy: none. The forward test runs in this repo's scheduled workflow (DECISIONS D-3).
 
-## Rules
+## Architecture
 
-- Never commit raw market data. No accounts, keys or spending.
+- `bitstamp.py` wire format -> `events.py` (integer prices/sizes, exchange microtimestamps); `live.py` WebSocket + REST client; `recorder.py` zstd JSONL.
+- `stream.py` Sequencer: buffers until a REST snapshot that reaches back to the first buffered event, then replays.
+- `book.py` L3 book (FIFO levels, lazy heaps; aggressive orders held aside until their timestamp settles).
+- `queue.py` fill models + shared rules; `engine.py` runs many agents (strategy x model x latency) on one book; `ledger.py` exact attribution.
+- `session.py` rounds of aggregate JSON (no prices, ids or levels) + lagged shadow book for REST checks; `config.py` defaults = DECISIONS.md.
+
+## Rules not visible in the code
+
+- **Never commit raw market data or put it in an artifact or public log.** Outputs are aggregates only; a test scans for leaks. Offload logs are public.
+- **No accounts, keys or spending.** If an endpoint starts needing auth, stop and tell Control.
+- **Strategy choices are Savi's** (DECISIONS.md, marked S): propose, leave the `Savi:` line blank.
+- **Predictions in `prereg/` are frozen once pushed**: append a dated addendum, add a manifest line (path, bytes, sha256). No scored run before the prediction is pushed, the verifier has read the scorer, and the pin tag exists.
+- Feed facts learned live (2026-12-24): the REST book is ~0.6-1 s old when it arrives (sync waits 3 s); prints usually arrive before the aggressor's `order_created`; an aggressor's `order_changed` shows the execution price, not its limit; IOC remainders come as `order_deleted` with the remaining amount.
+- `tests/synth.py` is a price-time exchange in Bitstamp's wire format; `test_truth.py` pins README numbers.
