@@ -1,17 +1,182 @@
 # market-maker
 
-A paper market maker on a live public crypto order-level (L3) feed. Fills are simulated from
-exact queue position and every paper dollar is attributed to spread, adverse selection,
-inventory, and fees. Paper only: no real orders, ever.
+A paper market maker on a live public crypto order book, built to measure, not to make money.
+Fills are simulated exactly from queue position on an order-level (L3) feed, and every paper
+dollar is attributed to its source. No real orders are ever sent.
 
-## Plan
+**Status (2026-12-24):** plumbing built and tested; pilot pending; no scored results yet.
 
-- Problem: L2 backtests guess queue position and report one P&L number. Measure where market
-  making P&L comes from, and how much common L2 fill approximations move it, on live data.
-- Result and measurement: a pre-registered forward test (2 to 4 weeks) with frozen bands for
-  each P&L component and for the L3-vs-L2 gap.
-- How to run: `uv sync && make check`.
+## Problem
+
+Most retail market-making backtests report one P&L number from an L2 feed, filling paper orders
+with a guess about queue position. Two questions get skipped:
+
+1. **Where does the P&L come from?** Spread captured, adverse selection, inventory, and fees
+   usually move in opposite directions. A strategy that "makes money" may be earning spread and
+   giving it all back to informed flow, or the reverse.
+2. **How wrong is the fill model?** On an L2 feed you cannot know how much size is ahead of you
+   in the queue, or what kind of order just appeared across your quote. Common approximations
+   (back of queue from L2 size, fill on touch, pro-rata) can each move the answer by more than
+   the strategy's edge.
+
+This project answers both on live data, with a pre-registered forward test. A losing market
+maker with a clean adverse-selection breakdown is a valid result.
+
+## Approach
+
+- **Venue: Bitstamp's public WebSocket v2** (`live_orders_<pair>` + `live_trades_<pair>`). It
+  publishes every order event with its id and every print with both order ids, with no account
+  or key. Coinbase Exchange's `full` channel was the first choice; on 2026-12-24 it refused
+  unauthenticated subscriptions ("level2, level3, and full channels now require
+  authentication"), see [DECISIONS.md](DECISIONS.md) D-1.
+- **L3 book** rebuilt from the feed: snapshot sync with buffered replay, aggressive orders held
+  aside until their timestamp settles, time priority per level. Checked against later REST
+  snapshots at their own exchange time by a lagged shadow book.
+- **Queue simulator.** A paper order joins the back of its price level. Under the L3 rule it
+  fills only after every order that was ahead of it is gone, when a print hits an order that
+  arrived after it, when an order that can trade crosses it while it is alone at the top, or
+  when an aggressive order sweeps through or ends with size left. Five L2 approximations run
+  beside it on the same events: back of queue (cancels from behind), proportional cancels,
+  fill on touch, pro-rata, and trade-through only.
+- **Order types.** The feed gives each order's type. A maker-or-cancel order (99% of the
+  orders that rested in a 6-minute recording) is cancelled by the venue if it would trade, so
+  it can never fill our quote; an immediate-or-cancel order that finds nothing is created and
+  deleted in one microsecond and would have traded with a quote of ours it reached. The L3
+  model uses this. An L2 model cannot: it sees a crossing order only if it rests, as a new
+  level, with no type. Two extra agents separate the two kinds of L2 error: `l3:queue-only`
+  (exact queue position, L2's view of incoming orders) and `l2_back:prints-only` (an L2 model
+  that never counts a fill from the book crossing its quote).
+- **Attribution.** For each fill, `s q (M - p)` splits exactly into spread `s q (m - p)`,
+  adverse selection `s q (m(t+h) - m)` and inventory `s q (M - m(t+h))`, kept in integer units
+  so the identity holds to the unit. Markouts at 1 s, 10 s and 60 s. Fees at Bitstamp's public
+  maker schedule (base tier and top tier).
+- **Agents.** Two control strategies, naive touch-joining and Avellaneda-Stoikov, each under
+  every fill model, plus the two agents above and L3 sensitivity agents (order latency 10 ms
+  and 500 ms; crossing fills from aggressive orders only). Savi's own strategy is added after
+  its decisions are signed off (DECISIONS.md).
+- **Forward test.** Prediction bands frozen and pushed before any scored data, a verifier pass
+  on the scorer, a pin tag, then 2 to 4 weeks of live sessions scored once.
+
+### Phase 2 (planned): a learned short-horizon fair value
+
+The same recorded L3 feed trains a model of mid-price moves over 1 s, 10 s and 60 s from book
+and order-flow features (order-flow imbalance, queue depletion, trade signs). A linear or
+logistic baseline is compared with one small sequence model (DeepLOB-style CNN/LSTM or a small
+transformer), on a strict time split with no leakage across it; training uses the development
+window only. The measured question: plugged into the same quoting strategy as its fair value,
+does the model cut the adverse-selection component against the plain mid or the microprice? It
+is scored in the same forward test with its own frozen prediction. Reported: out-of-sample
+accuracy or R² with error bars, the adverse-selection change in USD per fill, and any decay over
+the weeks. Feature and model choices are Savi's (DECISIONS.md D-17 to D-21).
+
+Related: [exchange-engine](https://github.com/Savi-Swar/exchange-engine) project 2 grades
+backtest fill simulators against Nasdaq ITCH's true queue. This repo does not repeat that
+work; it applies the same question to a live crypto venue whose public feed is order-level.
+
+## What is verified so far
+
+- **Fill rules against a real matching engine** (`tests/test_truth.py`). A small price-time
+  exchange emits Bitstamp-format messages, with the venue's order types and refusals. The
+  same seeded order flow runs twice: once as is (the feed the models read) and once with a
+  hidden "ghost" order (its true fills). What is compared is the fill sequence, the size
+  filled at every exchange timestamp, not only the total.
+  - Ghost about one resting order's size, 200 cases. In 177 the ghost changes no
+    accept-or-refuse decision of the venue, and the L3 model reproduces the fill sequence
+    exactly in all 177. In the other 23 the ghost would have turned a maker-or-cancel order
+    away or completed a fill-or-kill order, which no feed recorded without it can show; L3
+    has the sequence wrong in 6 of them and the total right in all 200.
+  - The approximations have the sequence wrong in 46 to 126 of the 200 cases and the total
+    wrong in 2 to 20. Exact queue position without order types (`l3:queue-only`) has the
+    sequence wrong in 32.
+  - Ghost of 50 to 400 lots (the flow's orders are 1 to 60), 200 cases: L3 is exact in all 94
+    where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
+    total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
+  These counts are pinned by `test_truth_counts_match_readme`.
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 49 rules (queue ahead,
+  cancel timing, dedup, crossing, order types, evidence of execution, what a level feed
+  shows, re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2
+  model's own rule, each named agent's settings, the book check's wait, its counts and each of its measures) in a
+  copy of HEAD; the test suite fails for all 49.
+- **Order types on real data** (one 6-minute recording, 2026-12-24, local, not a result). Of
+  3,658 orders created and deleted whole in one microsecond with no print, 3,030 were
+  immediate-or-cancel orders that reached no real order and 628 were maker-or-cancel. Of
+  those 628, 501 crossed the rebuilt book, so the venue refused them; the other 127 did not
+  cross it, and why they were deleted is not known (a reviewer's recording shows the same
+  split: 971 crossing, 425 not). Replaying it with the naive strategy, the L3 model counts 51 fills on
+  BTC/USD and 39 on ETH/USD. The five L2 models count 134 to 239 and 264 to 307, because most
+  of what crosses their quote is a maker-or-cancel order that would have been refused; exact
+  queue position without order types counts 143 and 267. The L2 model that trusts only
+  prints counts 31 and 10: it misses the immediate-or-cancel orders. A second, 12-minute
+  recording gives the same order: L3 214 and 102, the five L2 models 561 to 762 and 823 to
+  851, prints only 122 and 44. The forward test measures what this does to P&L.
+- **Book rebuild against the venue.** The rebuilt book is compared with later REST snapshots
+  at each snapshot's own exchange time: every level's size and every order id. In two live
+  runs of this code on 2026-12-24 (local, not results) it was equal in 80 of 80 checks: 10
+  in a 6-minute run and 70 in a 12-minute run with a check every 20 s. A reviewer's
+  independent 5-minute run was equal in 9 of 9 checks on BTC/USD and not in all 9 on ETH/USD
+  (at least one check differed; over the 9, 97.8% of top-10 ask levels matched and the lowest
+  order-id overlap was 99.8%). The cause was not found. One race that could do it is fixed: the
+  comparison used to run when the REST reply was handled, even if feed messages sent before
+  the snapshot were still unread (0.1% of messages in the 12-minute run arrived more than a
+  second late). It now waits until the stream has passed the snapshot's time by 10 s, and a
+  test delivers the reply early to prove it. On the fixed code the reviewer's 8-minute run was
+  equal in 30 of 30. Each session reports how many checks were exact and how many could not
+  be compared.
+- **Attribution identity** holds exactly for every agent, every round (checked in code and in
+  tests against an independent mark-to-market).
+
+## Results
+
+None yet. The pilot and the forward test have not run. This section will hold the scored
+numbers, against the frozen bands, when they exist.
+
+## How to run
+
+```bash
+uv sync
+make check                       # lint, types, tests, frozen-prediction check
+uv run market-maker live --minutes 30 --out results/local/session.jsonl
+uv run market-maker live --minutes 5 --out scratch/a.jsonl --record scratch/raw.jsonl.zst  # local only
+uv run market-maker replay scratch/raw.jsonl.zst --out scratch/b.jsonl
+```
+
+Output is aggregate JSON lines (one per 10-minute round): per agent fills, notional, P&L
+components, markouts, fees, inventory, order counts, and feed health (sequencer counts, feed
+delay histogram, book-check match rates). It never contains prices, order ids or book levels.
 
 ## Limits
 
-To be written with the results.
+- **No impact.** Paper fills never remove liquidity from the real book, and other traders do
+  not react to our quotes. This is why the L3 rule matches the true fills for small paper orders
+  (one lot is about one resting order's size) and not for large ones: an order big enough to
+  change what later traders do breaks the assumption, as the synthetic test shows (the total
+  is wrong in 10 of 200 cases with 50 to 400 lot orders).
+- **A paper quote cannot turn a real order away.** A maker-or-cancel order that would have
+  crossed our quote is not filled, which is right, but in the recording it still rests in the
+  real book, where the venue would have refused it. What its owner and later traders would
+  have done instead is unknown. In the synthetic test this is where L3 goes wrong (6 of the
+  23 small-ghost cases where the ghost changes a venue decision).
+- **A killed fill-or-kill order never fills us.** With our quote added it might have filled.
+  None of the 46 fill-or-kill orders in the 6-minute recording was killed, nor any of 98 in a
+  reviewer's recordings. The session's refusal counters (`aggressors_refused`,
+  `crossings_refused`) are almost all maker-or-cancel refusals, so they do not give the
+  number of killed fill-or-kill orders.
+- **Order types come from the feed's `order_subtype`.** The meanings of 4, 5 and 6 were read
+  from excerpts of Bitstamp's WebSocket page and from the REST page's description of
+  maker-or-cancel orders ("In case it would be, the order is cancelled"), and they match
+  what every such order did in the recording. Other values are rare (1, 8 and 20: 10 of
+  244,010 orders in a reviewer's recordings) and are treated as plain limit orders.
+- **Re-priced orders were never seen.** The feed allows a resting order to change price; in
+  a reviewer's recordings none of 244,010 orders did (changes were executions or size
+  reductions). The rules for it (it counts as an incoming order at its new price, once per
+  timestamp) are tested on synthetic events only. An agent without order information counts
+  such an order again if it is re-priced in a later timestamp to another price that still
+  reaches the quote: that is what a level feed shows.
+- **Latency is assumed**, not measured: 100 ms order entry and cancel, with 10 ms and 500 ms
+  sensitivity agents.
+- **Hidden or iceberg liquidity**, if Bitstamp has any, is invisible; prints on unseen orders
+  and priority violations are counted to bound it.
+- **Fees** come from Bitstamp's public schedule as read on 2026-12-24 (0.30% maker at the base
+  tier, 0.00% at the top tier); the schedule page itself was read through excerpts and is
+  flagged for a direct check.
+- **Mid as fair value** for markouts and spread capture.

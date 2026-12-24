@@ -3,13 +3,90 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
 import sys
+from pathlib import Path
+
+from market_maker.config import Config
+from market_maker.recorder import RecordWriter, now_us, read_records
+from market_maker.session import Session
+
+
+def _summary(final: dict[str, object]) -> str:
+    """One line per agent: fills and pre-fee P&L. Aggregates only (safe for public logs)."""
+    lines = []
+    pairs = final["pairs"]
+    assert isinstance(pairs, dict)
+    for pair, rep in pairs.items():
+        for name, a in rep["agents"].items():
+            if "fills" not in a:
+                continue
+            lines.append(
+                f"{pair} {name:<22} fills={a['fills']:>6} notional=${a['notional_usd']:>12,.0f}"
+                f" prefee=${a['pnl_prefee_usd']:>9.2f} spread=${a['spread_usd']:>9.2f}"
+                f" adverse60=${a['adverse_usd']['60']:>9.2f} inv=${a['inventory_usd']:>9.2f}"
+                f" identity={'ok' if a['identity_ok'] else 'FAIL'}"
+            )
+    return "\n".join(lines)
+
+
+def cmd_live(args: argparse.Namespace) -> int:
+    from market_maker.live import run_live
+
+    cfg = Config(pairs=tuple(args.pairs), round_s=args.round_s)
+    sess = Session(cfg, args.out, meta={"mode": "live", "minutes": args.minutes})
+    writer = RecordWriter(args.record) if args.record else None
+
+    def on_record(rec: dict[str, object]) -> None:
+        if writer is not None:
+            writer.write(rec)
+        sess.feed_record(rec)
+
+    stop = now_us() + int(args.minutes * 60e6)
+    reason = "end"
+    try:
+        stats = asyncio.run(run_live(list(cfg.pairs), on_record, stop, check_s=args.check_s))
+        print(json.dumps({"client": stats}))
+    except KeyboardInterrupt:
+        reason = "interrupted"
+    finally:
+        if writer is not None:
+            writer.close()
+        final = sess.close(reason)
+    print(_summary(final))
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    cfg = Config(pairs=tuple(args.pairs), round_s=args.round_s)
+    sess = Session(cfg, args.out, meta={"mode": "replay", "source": Path(args.path).name})
+    for rec in read_records(args.path):
+        sess.feed_record(rec)
+    final = sess.close()
+    print(_summary(final))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="market-maker", description=__doc__)
-    ap.parse_args(argv)
-    return 0
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    live = sub.add_parser("live", help="run paper agents on the live public feed")
+    live.add_argument("--minutes", type=float, default=60.0)
+    live.add_argument("--out", required=True, help="aggregate JSONL output")
+    live.add_argument("--record", default=None, help="also record raw lines (local only, .zst)")
+    live.add_argument("--pairs", nargs="+", default=list(Config().pairs))
+    live.add_argument("--check-s", type=float, default=900.0)
+    live.add_argument("--round-s", type=int, default=Config().round_s)
+    live.set_defaults(fn=cmd_live)
+    rep = sub.add_parser("replay", help="run paper agents over a local recording")
+    rep.add_argument("path")
+    rep.add_argument("--out", default=None)
+    rep.add_argument("--pairs", nargs="+", default=list(Config().pairs))
+    rep.add_argument("--round-s", type=int, default=Config().round_s)
+    rep.set_defaults(fn=cmd_replay)
+    args = ap.parse_args(argv)
+    return int(args.fn(args))
 
 
 if __name__ == "__main__":

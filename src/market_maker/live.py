@@ -1,0 +1,116 @@
+"""Live Bitstamp client: public WebSocket + REST snapshots, no account, no keys, no orders.
+
+Produces recorder lines (see recorder.py) and hands each one to a callback as it arrives.
+Per connection: subscribe to each pair's orders and trades channels; once both subscriptions
+are confirmed, fetch the order-level REST snapshot (the sequencer replays buffered events on
+top of it). On a disconnect or ``bts:request_reconnect`` a gap line is emitted and the
+connection is rebuilt. A book-check snapshot is fetched every ``check_s`` seconds.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+
+from market_maker.bitstamp import (
+    REST_BOOK_URL,
+    WS_URL,
+    channel_pair,
+    subscribe_messages,
+)
+from market_maker.recorder import now_us
+
+OnRecord = Callable[[dict[str, Any]], None]
+SYNC_WAITS_S = (3.0, 3.0, 6.0, 12.0, 24.0)  # cumulative 3, 6, 12, 24, 48 s after subscribing
+USER_AGENT = "market-maker-research/0.1 (paper trading study; public data only)"
+
+
+async def fetch_book(client: httpx.AsyncClient, pair: str) -> str:
+    r = await client.get(REST_BOOK_URL.format(pair=pair), timeout=30)
+    r.raise_for_status()
+    return r.text
+
+
+async def run_live(
+    pairs: list[str],
+    on_record: OnRecord,
+    stop_at_us: int,
+    check_s: float = 900.0,
+) -> dict[str, int]:
+    stats = {"connections": 0, "gaps": 0, "snapshots": 0, "checks": 0, "rest_errors": 0}
+    async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}) as client:
+
+        async def sync_snapshots(pair: str) -> None:
+            # The REST book is about a second old when it arrives; the sequencer refuses one
+            # that predates the stream, so try a few times with growing waits.
+            for wait in SYNC_WAITS_S:
+                await asyncio.sleep(wait)
+                await snapshot(pair, "rest")
+
+        async def snapshot(pair: str, kind: str) -> None:
+            for attempt in range(5):
+                try:
+                    body = await fetch_book(client, pair)
+                    on_record({"r": now_us(), "c": kind, "pair": pair, "m": body})
+                    stats["snapshots" if kind == "rest" else "checks"] += 1
+                    return
+                except (httpx.HTTPError, OSError):
+                    stats["rest_errors"] += 1
+                    await asyncio.sleep(2 * (attempt + 1))
+
+        async def checker() -> None:
+            while True:
+                await asyncio.sleep(check_s)
+                for p in pairs:
+                    await snapshot(p, "check")
+
+        check_task = asyncio.create_task(checker())
+        try:
+            async for ws in connect(WS_URL, max_size=2**24, ping_interval=20, open_timeout=20):
+                stats["connections"] += 1
+                confirmed: dict[str, int] = {p: 0 for p in pairs}
+                tasks: list[asyncio.Task[None]] = []
+                try:
+                    for p in pairs:
+                        for m in subscribe_messages(p):
+                            await ws.send(m)
+                    while True:
+                        left = (stop_at_us - now_us()) / 1e6
+                        if left <= 0:
+                            return stats
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=min(left, 60))
+                        except TimeoutError:
+                            if now_us() >= stop_at_us:
+                                return stats
+                            raise ConnectionClosed(None, None) from None
+                        text = raw if isinstance(raw, str) else raw.decode()
+                        on_record({"r": now_us(), "c": "ws", "m": text})
+                        msg = json.loads(text)
+                        ev = msg.get("event")
+                        if ev == "bts:subscription_succeeded":
+                            cp = channel_pair(msg.get("channel", ""))
+                            if cp is not None and cp in confirmed:
+                                confirmed[cp] += 1
+                                if confirmed[cp] == 2:
+                                    tasks.append(asyncio.create_task(sync_snapshots(cp)))
+                        elif ev == "bts:request_reconnect":
+                            break
+                except (ConnectionClosed, OSError):
+                    pass
+                finally:
+                    for t in tasks:
+                        t.cancel()
+                stats["gaps"] += 1
+                on_record({"r": now_us(), "c": "gap", "pair": None, "m": "reconnect"})
+                if now_us() >= stop_at_us:
+                    return stats
+        finally:
+            check_task.cancel()
+    return stats

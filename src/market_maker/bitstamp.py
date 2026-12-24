@@ -1,0 +1,160 @@
+"""Bitstamp public WebSocket v2 / HTTP v2 wire format -> normalized events.
+
+Channels (public, no account): ``live_orders_<pair>`` (order_created / order_changed /
+order_deleted, one message per order event, with order ids) and ``live_trades_<pair>``
+(prints with both order ids). The REST ``/api/v2/order_book/<pair>/?group=2`` endpoint gives
+the full order-level book as ``[price, amount, order_id]`` rows with a microtimestamp.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from typing import Any
+
+from market_maker.events import (
+    QTY_DECIMALS,
+    Add,
+    Change,
+    Delete,
+    Event,
+    Gap,
+    Side,
+    Snapshot,
+    Trade,
+    to_units,
+)
+
+WS_URL = "wss://ws.bitstamp.net"
+REST_BOOK_URL = "https://www.bitstamp.net/api/v2/order_book/{pair}/?group=2"
+
+
+@dataclass(frozen=True, slots=True)
+class PairSpec:
+    """Venue facts for one pair. price_decimals from /api/v2/markets (2 for BTC/USD, ETH/USD)."""
+
+    pair: str
+    price_decimals: int
+    tick: int = 1  # in price units
+
+    def px(self, s: str) -> int:
+        return to_units(s, self.price_decimals)
+
+    def to_float_px(self, px: int) -> float:
+        return px / math.pow(10, self.price_decimals)
+
+
+PAIRS: dict[str, PairSpec] = {
+    "btcusd": PairSpec("btcusd", 2),
+    "ethusd": PairSpec("ethusd", 2),
+}
+
+
+class FeedError(RuntimeError):
+    pass
+
+
+def orders_channel(pair: str) -> str:
+    return f"live_orders_{pair}"
+
+
+def trades_channel(pair: str) -> str:
+    return f"live_trades_{pair}"
+
+
+def subscribe_messages(pair: str) -> list[str]:
+    return [
+        json.dumps({"event": "bts:subscribe", "data": {"channel": ch}})
+        for ch in (orders_channel(pair), trades_channel(pair))
+    ]
+
+
+def channel_pair(channel: str) -> str | None:
+    for prefix in ("live_orders_", "live_trades_"):
+        if channel.startswith(prefix):
+            return channel[len(prefix) :]
+    return None
+
+
+def _qty(d: dict[str, Any], key: str = "amount") -> int:
+    return to_units(str(d[f"{key}_str"]), QTY_DECIMALS)
+
+
+def parse_ws(msg: dict[str, Any], spec: PairSpec) -> Event | None:
+    """One decoded WebSocket message -> an event, or None for control messages."""
+    ev = msg.get("event")
+    data = msg.get("data") or {}
+    if ev == "order_created":
+        return Add(
+            int(data["microtimestamp"]),
+            int(data["id_str"]),
+            Side(int(data["order_type"])),
+            spec.px(str(data["price_str"])),
+            _qty(data),
+            int(data.get("order_subtype", 0)),
+        )
+    if ev == "order_changed":
+        return Change(
+            int(data["microtimestamp"]),
+            int(data["id_str"]),
+            Side(int(data["order_type"])),
+            spec.px(str(data["price_str"])),
+            _qty(data),
+            int(data.get("order_subtype", 0)),
+        )
+    if ev == "order_deleted":
+        return Delete(
+            int(data["microtimestamp"]),
+            int(data["id_str"]),
+            Side(int(data["order_type"])),
+            spec.px(str(data["price_str"])),
+            _qty(data),
+        )
+    if ev == "trade":
+        return Trade(
+            int(data["microtimestamp"]),
+            int(data["id"]),
+            spec.px(str(data["price_str"])),
+            _qty(data),
+            Side(int(data["type"])),  # 0: buy aggressor, 1: sell aggressor
+            int(data["buy_order_id"]),
+            int(data["sell_order_id"]),
+        )
+    if ev == "bts:request_reconnect":
+        return Gap(0, "request_reconnect")
+    if ev == "bts:error":
+        raise FeedError(f"venue error: {data}")
+    return None  # bts:subscription_succeeded, heartbeats, ...
+
+
+def parse_snapshot(book: dict[str, Any], spec: PairSpec) -> Snapshot:
+    def rows(side: list[list[str]]) -> tuple[tuple[int, int, int], ...]:
+        return tuple((spec.px(p), to_units(a, QTY_DECIMALS), int(oid)) for p, a, oid in side)
+
+    return Snapshot(int(book["microtimestamp"]), rows(book["bids"]), rows(book["asks"]))
+
+
+def parse_record(rec: dict[str, Any], specs: dict[str, PairSpec]) -> tuple[str | None, Event | None]:
+    """A recorder line -> (pair, event). See recorder.py for the line format."""
+    kind = rec["c"]
+    if kind == "ws":
+        msg = json.loads(rec["m"])
+        pair = channel_pair(msg.get("channel", ""))
+        if msg.get("event") == "bts:request_reconnect":
+            return None, Gap(0, "request_reconnect")
+        if pair is None or pair not in specs:
+            if msg.get("event") == "bts:error":
+                raise FeedError(f"venue error: {msg.get('data')}")
+            return None, None
+        return pair, parse_ws(msg, specs[pair])
+    if kind == "rest":
+        pair = rec["pair"]
+        if pair not in specs:
+            return None, None
+        return pair, parse_snapshot(json.loads(rec["m"]), specs[pair])
+    if kind == "check":
+        return None, None  # book-check snapshots are compared by the session, not replayed
+    if kind == "gap":
+        return rec.get("pair"), Gap(0, str(rec["m"]))
+    raise ValueError(f"unknown record kind {kind!r}")
