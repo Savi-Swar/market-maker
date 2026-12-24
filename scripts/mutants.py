@@ -515,6 +515,36 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "if o.qty <= 0:  # a market order still open when its timestamp ends: nothing to rest\n                self.anomalies",
         "if False:\n                self.anomalies",
     ),
+    (
+        "scorer: out-of-order events pooled over sessions",
+        SC,
+        'late += int(ro.get("late", 0))',
+        'late = int(ro.get("late", 0))',
+    ),
+    (
+        "scorer: out-of-order rate is per held event",
+        SC,
+        '"out_of_order_per_million": 1e6 * late / held if held else None,',
+        '"out_of_order_per_million": 1e6 * late / events if events else None,',
+    ),
+    (
+        "scorer: reordered share counts moved events",
+        SC,
+        '"reordered_frac": moved / held if held else None,',
+        '"reordered_frac": late / held if held else None,',
+    ),
+    (
+        "scorer: refused messages pooled",
+        SC,
+        'refused += int(fp.get("parse_errors", 0))',
+        'refused = int(fp.get("parse_errors", 0))',
+    ),
+    (
+        "scorer: off-grid delete prices pooled",
+        SC,
+        'off_grid += int(fp.get("off_grid_delete_prices", 0))',
+        'off_grid += int(fp.get("parse_errors", 0))',
+    ),
 ]
 
 

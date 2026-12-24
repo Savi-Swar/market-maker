@@ -37,6 +37,9 @@ def write_session(
     checks: int = 4,
     match: float = 1.0,
     jaccard: float = 0.99,
+    reorder: tuple[int, int, int] | None = (1000, 40, 0),
+    refused: int = 0,
+    off_grid: int = 0,
 ) -> Path:
     feed = {
         "wall_s": wall_s,
@@ -46,9 +49,13 @@ def write_session(
                 "chain": {"checked": 500_000, "breaks": 1},
                 "gaps": {"reconnect": 2},
                 "book_checks": {"n": checks, "all_levels_qty_match": match, "min_order_id_jaccard": jaccard},
+                "parse_errors": refused,
+                "off_grid_delete_prices": off_grid,
             }
         },
     }
+    if reorder is not None:
+        feed["pairs"]["btcusd"]["reorder"] = dict(zip(("events", "moved", "late"), reorder, strict=True))  # type: ignore[index]
     lines = [
         {"kind": "header", "commit": commit, "started_unix": started},
         {
@@ -234,6 +241,42 @@ def test_feed_health_pools_book_checks_and_keeps_the_worst_id_overlap(tmp_path: 
     assert abs(feed["all_levels_match_mean"] - (4 * 1.0 + 12 * 0.5 + 4 * 1.0) / 20) < 1e-12
     assert feed["chain_checked"] == 1_500_000 and feed["chain_breaks"] == 3
     assert abs(feed["chain_breaks_per_million"] - 2.0) < 1e-9
+
+
+def test_feed_health_pools_event_order_and_refused_messages(tmp_path: Path) -> None:
+    ag = {"naive/l3": agent(100, 1)}
+    files = [
+        write_session(tmp_path / "a.jsonl", ag, reorder=(1_000_000, 8_000, 0), refused=0, off_grid=1),
+        write_session(
+            tmp_path / "b.jsonl", ag, started=2000, reorder=(3_000_000, 12_000, 6), refused=2, off_grid=2
+        ),
+    ]
+    out = score([s for s in map(load_session, files) if s], reps=10)
+    feed = out["feed"]["btcusd"]
+    assert abs(feed["reordered_frac"] - 20_000 / 4_000_000) < 1e-15
+    assert feed["out_of_order"] == 6 and abs(feed["out_of_order_per_million"] - 1.5) < 1e-12
+    assert (feed["parse_errors"], feed["off_grid_delete_prices"]) == (2, 3)
+    g = grade(
+        out,
+        {
+            "claims": [
+                {
+                    "id": "order",
+                    "kind": "feed",
+                    "pair": "btcusd",
+                    "metric": "out_of_order_per_million",
+                    "hi": 1.5,
+                },
+                {"id": "refused", "kind": "feed", "pair": "btcusd", "metric": "parse_errors", "hi": 1},
+            ]
+        },
+    )
+    assert [c["result"] for c in g["claims"]] == ["pass", "fail"]
+    # a session written before the reorder buffer existed has no such record: no value, not 0
+    old = write_session(tmp_path / "old.jsonl", ag, reorder=None)
+    feed = score([s for s in [load_session(old)] if s], reps=10)["feed"]["btcusd"]
+    assert feed["reordered_frac"] is None and feed["out_of_order_per_million"] is None
+    assert feed["out_of_order"] == 0
 
 
 def test_grade_bounds_are_inclusive_and_identity_reads_every_agent(tmp_path: Path) -> None:
