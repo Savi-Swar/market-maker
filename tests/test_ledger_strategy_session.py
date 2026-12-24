@@ -424,6 +424,106 @@ def test_a_refused_message_resets_its_pair_instead_of_ending_the_session() -> No
     assert s.engines["btcusd"].stats["events"] < clean.engines["btcusd"].stats["events"]
 
 
+def _two_pairs() -> list[dict[str, Any]]:
+    """Two synthetic pairs in one recording, merged by arrival time, every order message with
+    an event id that names its predecessor on the channel."""
+
+    def one(seed: int, pair: str) -> list[dict[str, Any]]:
+        out, last = [], None
+        for i, rec in enumerate(to_records(run_flow(make_flow(seed, n=1500), snap_after=30))):
+            rec = {**rec, "m": str(rec["m"]).replace("btcusd", pair)}
+            if "pair" in rec:
+                rec["pair"] = pair
+            if rec["c"] == "ws":
+                m = json.loads(rec["m"])
+                if str(m.get("event", "")).startswith("order_"):
+                    m["event_id"], m["pre_event_id"] = f"{pair}-{i}", last
+                    last = m["event_id"]
+                    rec["m"] = json.dumps(m)
+            out.append(rec)
+        return out
+
+    return sorted([*one(11, "btcusd"), *one(12, "ethusd")], key=lambda r: int(r["r"]))
+
+
+def test_a_refused_message_leaves_the_other_pair_and_the_chain_alone() -> None:
+    from market_maker.config import Config
+    from market_maker.session import Session
+
+    def replay(recs: list[dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
+        s = Session(Config(pairs=("btcusd", "ethusd"), round_s=5), None)
+        for rec in recs:
+            s.feed_record(rec)
+        return s, s.close()
+
+    recs = _two_pairs()
+    clean, clean_final = replay(recs)
+    assert clean.seqs["btcusd"].live and clean.seqs["ethusd"].live
+    assert sum(a["fills"] for a in clean_final["pairs"]["ethusd"]["agents"].values()) > 0
+    cut = next(
+        i
+        for i, r in enumerate(recs)
+        if i > len(recs) // 2 and r["c"] == "ws" and '"order_created"' in r["m"] and "btcusd" in r["m"]
+    )
+    bad = json.loads(recs[cut]["m"])
+    bad["data"]["price_str"] = "49744.61063961"
+    s, final = replay([*recs[:cut], {**recs[cut], "m": json.dumps(bad)}, *recs[cut + 1 :]])
+    feed = final["feed"]["pairs"]
+    assert feed["btcusd"]["parse_errors"] == 1 and not s.seqs["btcusd"].live
+    # the other pair: no gap, same book, same paper orders, same fills as without the bad message
+    assert feed["ethusd"]["parse_errors"] == 0 and feed["ethusd"]["sequencer"].get("gaps", 0) == 0
+    assert s.seqs["ethusd"].live and final["pairs"]["ethusd"] == clean_final["pairs"]["ethusd"]
+    assert any(a.orders for a in s.engines["ethusd"].agents)
+    # the chain is not restarted: every message after the first on its channel is still checked
+    for p in ("btcusd", "ethusd"):
+        assert feed[p]["chain"] == clean_final["feed"]["pairs"][p]["chain"]
+        assert feed[p]["chain"]["checked"] > 1000 and feed[p]["chain"]["breaks"] == 0
+
+
+def test_a_refused_record_that_is_not_a_pair_message_is_raised() -> None:
+    """Only a WebSocket message on one of the session's pairs is turned into a gap. A REST
+    body or a record kind the parser refuses is an error of the recording, not of the feed."""
+    from market_maker.config import Config
+    from market_maker.session import Session
+
+    s = Session(Config(pairs=("btcusd",), round_s=5), None)
+    with pytest.raises(KeyError):
+        s.feed_record({"r": 1, "c": "rest", "pair": "btcusd", "m": json.dumps({"status": "error"})})
+    with pytest.raises(ValueError, match="unknown record kind"):
+        s.feed_record({"r": 2, "c": "zzz", "m": "{}"})
+
+
+def test_session_reports_order_messages_the_chain_could_not_check() -> None:
+    recs = to_records(run_flow(make_flow(11, n=300), snap_after=30))  # synthetic messages carry no ids
+    n = sum(
+        1
+        for r in recs
+        if r["c"] == "ws" and str(json.loads(str(r["m"])).get("event", "")).startswith("order_")
+    )
+    _, final = _replay_records(recs)
+    assert n > 100 and final["feed"]["pairs"]["btcusd"]["chain"] == {
+        "checked": 0,
+        "breaks": 0,
+        "unchecked": n,
+    }
+
+
+def test_delay_is_measured_at_arrival_not_at_release() -> None:
+    """Every synthetic message arrives 50 ms after its exchange time. The 500 ms hold must not
+    show in the delay histogram: it is the same with and without the hold."""
+    from market_maker.session import DELAY_EDGES_MS
+
+    recs = to_records(run_flow(make_flow(11, n=1500), snap_after=30))
+    held, held_final = _replay_records(recs)
+    _, plain_final = _replay_records(recs, reorder_ms=0.0)
+    hist = held_final["feed"]["pairs"]["btcusd"]["delay_hist"]
+    assert hist == plain_final["feed"]["pairs"]["btcusd"]["delay_hist"]
+    b50 = DELAY_EDGES_MS.index(50) + 1  # the bucket [50, 100) ms
+    replayed = held.seqs["btcusd"].stats["buffer_replayed"]  # waited for the snapshot, so later
+    assert hist[b50] > 1000 and sum(hist) - hist[b50] <= replayed
+    assert sum(hist[DELAY_EDGES_MS.index(500) + 1 :]) == 0
+
+
 def test_session_counts_off_grid_delete_prices_and_keeps_going() -> None:
     ex = run_flow(make_flow(11, n=1500), snap_after=30)
     recs = to_records(ex)

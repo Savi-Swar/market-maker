@@ -204,6 +204,11 @@ class Session:
             # A message the parser refuses must not end the session. The pair's book can no
             # longer be trusted, so the pair starts over as after a gap (the live client
             # writes a gap line and fetches a new snapshot; a replay waits for the next one).
+            # Only that pair: the other pair's book and the chain are untouched. In a live
+            # run the client's gap line comes first, so the pair's sequencer counts two gaps
+            # for the one incident; `parse_errors` and the gap reasons count it once.
+            # Anything else the parser refuses (a REST body, an unknown record kind) is raised:
+            # the live client checks a REST body before it records it.
             pair = channel_pair(json.loads(rec["m"]).get("channel", "")) if rec["c"] == "ws" else None
             if pair is None or pair not in self.engines:
                 raise

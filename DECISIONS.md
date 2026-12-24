@@ -185,8 +185,23 @@ sign-offs to Savi.
   first and the print later and counts one execution twice, which is an error of the wiring
   and not of level data: an L2 feed carries the same timestamps. So the session holds each
   event for `reorder_ms` (500) of arrival time and releases by exchange timestamp; an event
-  that still misses its place is counted (`reorder.late`). On the three local recordings this lowered or left the counts of back-of-queue, proportional, touch and trade-through, raised pro-rata's, and moved L3 by under 2%.
+  that still misses its place is counted (`reorder.late`). On the recordings so far (development data) the
+  effect on fill counts has no fixed direction. With the touch-joining strategy the level
+  models moved by under 2% either way, pro-rata rose about 10% on BTC/USD, and the L3 model
+  moved by under 1% on my recordings and by up to 4% on a reviewer's. With Avellaneda-Stoikov
+  it is larger: back of queue fell 13%, and the L3 model went from 209 to 248 fills on
+  BTC/USD in 2.1 hours and from 59 to 47 on ETH/USD in a reviewer's 40 minutes.
   Simulated time is exchange time, so the hold delays no simulated decision.
+- **Inside one timestamp the prints go first.** The other order (order messages first) is
+  also defensible, and the choice is not immaterial. A reviewer replayed two recordings both
+  ways (development data, not a result). 4 minutes: the notional of 10 of 44 agents differed,
+  by at most 2.3% (ETH/USD touch; back of queue, trade-through and queue-only about 1.1%;
+  BTC/USD pro-rata 0.8%), and the L3 agents did not move. 40 minutes: notional or P&L
+  differed for 18 of 44 agents; the largest were ETH/USD Avellaneda-Stoikov at L3 with 10 ms
+  latency (notional 1,186 against 899, 24%) and with pro-rata (9,589 against 8,355, 13%);
+  the zero-latency L3 agents kept their notional and differed by 3 to 7 fills.
+- **Alternative:** order messages first inside a timestamp; or run both and report the
+  difference as its own line.
 - **Alternative:** arrival order (`reorder_ms: 0`), which is what a naive consumer of the two
   channels gets; the gap it adds can be reported as a separate line.
 - Savi: ______

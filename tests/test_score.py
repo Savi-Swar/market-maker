@@ -55,6 +55,7 @@ def write_session(
     refused: int = 0,
     off_grid: int = 0,
     end: str = "end",
+    mode: str | None = "live",
 ) -> Path:
     feed = {
         "wall_s": wall_s,
@@ -72,7 +73,7 @@ def write_session(
     if reorder is not None:
         feed["pairs"]["btcusd"]["reorder"] = dict(zip(("events", "moved", "late"), reorder, strict=True))  # type: ignore[index]
     lines = [
-        {"kind": "header", "commit": commit, "started_unix": started},
+        {"kind": "header", "commit": commit, "started_unix": started, **({"mode": mode} if mode else {})},
         {
             "kind": "round",
             "round": 1,
@@ -127,6 +128,33 @@ def test_killed_session_uses_its_last_round_and_skips_a_torn_line(tmp_path: Path
     empty = tmp_path / "e.jsonl"
     empty.write_text(json.dumps({"kind": "header"}) + "\n")
     assert load_session(empty) is None
+
+
+def test_nothing_after_a_bad_line_is_read(tmp_path: Path) -> None:
+    """A torn line in the middle means the file was not written in one piece: what follows
+    it, a final line included, does not make the session complete."""
+    whole = write_session(tmp_path / "w.jsonl", {"naive/l3": agent(100, 1)}, wall_s=3600)
+    lines = whole.read_text().splitlines()
+    assert [json.loads(x)["kind"] for x in lines] == ["header", "round", "final", "end"]
+    p = tmp_path / "t.jsonl"
+    p.write_text("\n".join([lines[0], lines[1], '{"kind": "round", "rou', *lines[2:]]) + "\n")
+    s = load_session(p)
+    assert s is not None and not s.complete and s.end_reason is None
+    assert s.hours == 0.5  # the round before the bad line, not the final line after it
+    ok = load_session(whole)
+    assert ok is not None and ok.complete and ok.hours == 1.0
+
+
+def test_a_line_ends_at_a_newline_only(tmp_path: Path) -> None:
+    """JSON may carry U+2028 inside a string. Python's ``splitlines`` would cut the line
+    there and the file would read as torn at its header."""
+    p = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1)})
+    text = p.read_text()
+    assert text.count('{"kind": "header", ') == 1
+    p.write_text(text.replace('{"kind": "header", ', '{"kind": "header", "host": "a\u2028b", '))
+    assert "\u2028" in p.read_text()
+    s = load_session(p)
+    assert s is not None and s.complete and s.header["host"] == "a\u2028b"
 
 
 def test_select_by_commit_window_and_length(tmp_path: Path) -> None:
@@ -419,6 +447,10 @@ CLAIM = {"pair": "btcusd", "agent": "naive/l3", "metric": "pnl_prefee_bps"}
         (None, "no claims"),
         ([], "no claims"),
         ([{**CLAIM, "hi": 1}], "without an id"),
+        ([{"id": "", **CLAIM, "hi": 1}], "without an id"),
+        ([{"id": "a", **CLAIM, "pair": "", "hi": 1}], "missing"),
+        ([{"id": "a", **CLAIM, "agent": "", "hi": 1}], "missing"),
+        ([{"id": "a", **CLAIM, "metric": "", "hi": 1}], "missing"),
         ([{"id": "a", **CLAIM, "hi": 1}, {"id": "a", **CLAIM, "lo": 0}], "used twice"),
         ([{"id": "a", **CLAIM}], "no bound"),
         ([{"id": "a", **CLAIM, "lo": None, "hi": None}], "no bound"),
@@ -616,6 +648,11 @@ def test_agent_hours_and_complete_count(tmp_path: Path) -> None:
     ]
     assert out["inputs"][0]["sha256"] == hashlib.sha256(files[0].read_bytes()).hexdigest()
     assert out["inputs"][0]["started_unix"] == 1 and out["inputs"][1]["hours"] == 2.0
+    # an end line with no final line before it (the last round is all that was written): not complete
+    cut = tmp_path / "f.jsonl"
+    cut.write_text(files[2].read_text() + json.dumps({"kind": "end", "reason": "end"}) + "\n")
+    f = load_session(cut)
+    assert f is not None and f.end_reason == "end" and not f.complete
 
 
 def test_the_same_session_is_counted_once_and_a_second_file_for_it_is_refused(tmp_path: Path) -> None:
@@ -671,6 +708,7 @@ def test_score_cli_uses_every_argument_and_says_what_it_scored(
         "since_unix": 100.0,
         "until_unix": 7300.0,
         "min_hours": 0.5,
+        "mode": "live",
         "reps": 7,
         "files": 4,
         "unscorable": 0,
@@ -708,3 +746,74 @@ def test_score_cli_uses_every_argument_and_says_what_it_scored(
     out.unlink()
     assert main(["score", *paths, "--out", str(out), "--commit", "nope"]) == 2
     assert not out.exists() and "no session selected" in capsys.readouterr().err
+
+
+def test_a_claim_on_something_that_is_not_a_number_names_the_claim(tmp_path: Path) -> None:
+    ss = [load_session(write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1)}))]
+    out = score([s for s in ss if s], reps=10)
+    assert isinstance(out["pairs"]["btcusd"]["naive/l3"]["ci95"], dict)
+    assert isinstance(out["feed"]["btcusd"]["gaps"], dict)
+    for claim, what in (
+        ({"id": "block", "pair": "btcusd", "agent": "naive/l3", "metric": "ci95", "hi": 1}, "block: ci95"),
+        (
+            {"id": "flag", "pair": "btcusd", "agent": "naive/l3", "metric": "identity_ok", "hi": 1},
+            "flag: identity_ok",
+        ),
+        ({"id": "feedblock", "kind": "feed", "pair": "btcusd", "metric": "gaps", "hi": 1}, "feedblock: gaps"),
+    ):
+        with pytest.raises(ValueError, match=f"claim {what} is not a number"):
+            grade(out, {"claims": [claim]})
+
+
+def test_only_live_sessions_are_scored_unless_asked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A replay of a recording has its own start time and bytes, so nothing else would keep
+    it from counting as one more session of the test."""
+    from market_maker import main
+
+    ag = {"naive/l3": agent(100, 1)}
+    files = [
+        write_session(tmp_path / "live.jsonl", ag, started=100),
+        write_session(tmp_path / "replay.jsonl", ag, started=200, mode="replay"),
+        write_session(tmp_path / "old.jsonl", ag, started=300, mode=None),  # no mode in the header
+    ]
+    ss = [s for s in map(load_session, files) if s]
+    assert [s.mode for s in ss] == ["live", "replay", None]
+    assert [s.started_unix for s in select(ss)] == [100, 200, 300]
+    assert [s.started_unix for s in select(ss, mode="live")] == [100]
+    assert [s.started_unix for s in select(ss, mode="replay")] == [200]
+    assert [i["mode"] for i in score(ss, reps=10)["inputs"]] == ["live", "replay", None]
+
+    def run(*extra: str) -> dict[str, Any]:
+        assert main(["score", *map(str, files), "--reps", "10", *extra]) == 0
+        out: dict[str, Any] = json.loads(capsys.readouterr().out)
+        return out
+
+    default = run()
+    assert [i["file"] for i in default["inputs"]] == ["live.jsonl"]
+    assert (default["selection"]["mode"], default["selection"]["not_selected"]) == ("live", 2)
+    assert [i["file"] for i in run("--mode", "replay")["inputs"]] == ["replay.jsonl"]
+    assert len(run("--mode", "any")["inputs"]) == 3
+
+
+def test_coverage_counts_session_time_inside_the_window_only(tmp_path: Path) -> None:
+    from market_maker.score import coverage
+
+    ag = {"naive/l3": agent(100, 1)}
+    a = load_session(write_session(tmp_path / "a.jsonl", ag, started=0, wall_s=3600))
+    b = load_session(write_session(tmp_path / "b.jsonl", ag, started=3600, wall_s=7200))
+    assert a is not None and b is not None
+    # b starts inside the window and runs an hour past its end
+    assert coverage([a, b], 0, 7200) == 1.0
+    assert coverage([a, b], 1800, 7200) == 1.0  # and a started half an hour before it
+    assert coverage([a], 0, 7200) == 0.5
+    assert coverage([a, b], 0, 14400) == 0.75
+    assert coverage([a], 7200, 7200) is None
+
+
+def test_a_line_that_is_not_an_object_is_refused(tmp_path: Path) -> None:
+    p = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1)})
+    p.write_text(p.read_text() + "5\n")
+    with pytest.raises(ValueError, match="not a JSON object"):
+        load_session(p)
