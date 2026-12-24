@@ -129,6 +129,7 @@ def parse_ws(msg: dict[str, Any], spec: PairSpec) -> Event | None:
             Side(int(data["order_type"])),
             spec.px(str(data["price_str"])),
             _qty(data),
+            int(data.get("order_subtype", 0)),
         )
     if ev == "order_changed":
         return Change(
@@ -137,6 +138,7 @@ def parse_ws(msg: dict[str, Any], spec: PairSpec) -> Event | None:
             Side(int(data["order_type"])),
             spec.px(str(data["price_str"])),
             _qty(data),
+            int(data.get("order_subtype", 0)),
         )
     if ev == "order_deleted":
         return Delete(

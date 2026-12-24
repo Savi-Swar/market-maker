@@ -8,7 +8,7 @@ from typing import Any
 from market_maker.bitstamp import PAIRS, parse_record
 from market_maker.engine import Agent, PairEngine
 from market_maker.events import Side
-from market_maker.ledger import Ledger
+from market_maker.ledger import Fill, Ledger
 from market_maker.queue import MODELS, PaperOrder
 from market_maker.strategy import Hold
 from market_maker.stream import Sequencer
@@ -16,14 +16,24 @@ from market_maker.stream import Sequencer
 SPEC = PAIRS["btcusd"]
 
 
-def hold_agent(model: str, latency_us: int = 0, cross_passive: bool = True) -> Agent:
+class LogLedger(Ledger):
+    """A ledger that also keeps when each fill happened (tests compare fill sequences)."""
+
+    def fill(self, f: Fill) -> None:
+        log: dict[int, int] = self.__dict__.setdefault("log", {})
+        log[f.ts] = log.get(f.ts, 0) + f.qty
+        super().fill(f)
+
+
+def hold_agent(model: str, latency_us: int = 0, cross_passive: bool = True, order_info: bool = True) -> Agent:
     return Agent(
         f"hold/{model}",
         Hold(lot=100_000, max_lots=1000, tick=1),
         MODELS[model](),
-        Ledger(SPEC.price_decimals),
+        LogLedger(SPEC.price_decimals),
         latency_us=latency_us,
         cross_passive=cross_passive,
+        order_info=order_info,
     )
 
 
@@ -52,3 +62,8 @@ def run_records(records: list[dict[str, Any]], agents: list[Agent]) -> PairEngin
 
 def filled(agent: Agent) -> int:
     return agent.ledger.vol_buy + agent.ledger.vol_sell
+
+
+def fill_log(agent: Agent) -> dict[int, int]:
+    """Exchange timestamp -> size filled at it."""
+    return dict(agent.ledger.__dict__.get("log", {}))
