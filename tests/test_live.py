@@ -227,3 +227,91 @@ def test_a_run_of_refused_messages_does_not_flood_the_rest_endpoint(monkeypatch:
     assert [x for x in shape(records) if x[0] == "gap"] == [("gap", "btcusd", "parse_error")] * 200
     # the round in flight when they arrived, and one more after it: 2 snapshots, not 201
     assert fetched == ["btcusd"] * 2 and stats["snapshots"] == 2
+
+
+class QuietWS(FakeWS):
+    """A socket whose list holds messages and ``None`` for one receive that times out; after
+    the list it stays silent. More than ``limit`` timeouts in all means the client never gave
+    the connection up."""
+
+    def __init__(self, script: list[str | None], limit: int = 60) -> None:
+        super().__init__([])
+        self.script = list(script)
+        self.timeouts = 0
+        self.limit = limit
+
+    async def recv(self) -> str:
+        await asyncio.sleep(0)
+        item = self.script.pop(0) if self.script else None
+        if item is None:
+            self.timeouts += 1
+            assert self.timeouts <= self.limit, "silent for good and still connected"
+            raise TimeoutError
+        return item
+
+
+def test_a_silent_connection_is_given_up_after_60_seconds_and_a_message_restarts_the_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    quiet: list[str | None] = [None] * 11  # 11 receives of 5 s each: 55 s of silence
+    first = QuietWS(
+        [
+            ack("live_orders_btcusd"),
+            ack("live_trades_btcusd"),
+            *quiet,
+            order("e1", "e0"),
+            *quiet,
+            order("e2", "e1"),
+        ]
+    )
+    second = FakeWS([ack("live_orders_btcusd"), ack("live_trades_btcusd"), order("k1", "k0")])
+    monkeypatch.setattr(live, "connect", FakeConnect([first, second]))
+    monkeypatch.setattr(live, "SYNC_WAITS_S", (0.0,))
+
+    async def fake_fetch(client: Any, pair: str) -> str:
+        return json.dumps({"microtimestamp": "1", "bids": [], "asks": []})
+
+    monkeypatch.setattr(live, "fetch_book", fake_fetch)
+    records: list[dict[str, Any]] = []
+
+    def stop() -> bool:
+        return any(r["c"] == "ws" and '"k1"' in r["m"] for r in records)
+
+    stats = asyncio.run(live.run_live(["btcusd"], records.append, now_us() + 3_600_000_000, stop=stop))
+    got = [x for x in shape(records) if x[0] != "rest"]
+    assert got == [
+        ("ws", None, "bts:subscription_succeeded"),
+        ("ws", None, "bts:subscription_succeeded"),
+        ("ws", None, "e1"),  # 55 s of silence before it: still connected
+        ("ws", None, "e2"),  # and 55 s more: the count started again at e1
+        ("gap", None, "reconnect"),  # then 60 s with nothing
+        ("ws", None, "bts:subscription_succeeded"),
+        ("ws", None, "bts:subscription_succeeded"),
+        ("ws", None, "k1"),
+    ]
+    assert first.timeouts == 11 + 11 + 12  # the twelfth silent 5 s in a row ends the connection
+    assert (stats["connections"], stats["gaps"]) == (2, 1)
+
+
+def test_live_command_marks_a_session_whose_client_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from market_maker import main
+    from market_maker.score import load_session
+
+    async def boom(pairs: Any, on_record: Any, stop_at_us: int, **kw: Any) -> dict[str, int]:
+        raise RuntimeError("socket library fell over")
+
+    async def fine(pairs: Any, on_record: Any, stop_at_us: int, **kw: Any) -> dict[str, int]:
+        return {"connections": 1}
+
+    bad, good = tmp_path / "bad.jsonl", tmp_path / "good.jsonl"
+    monkeypatch.setattr(live, "run_live", boom)
+    with pytest.raises(RuntimeError):
+        main(["live", "--minutes", "1", "--out", str(bad), "--pairs", "btcusd"])
+    s = load_session(bad)
+    assert s is not None and s.end_reason == "error" and not s.complete
+    monkeypatch.setattr(live, "run_live", fine)
+    assert main(["live", "--minutes", "1", "--out", str(good), "--pairs", "btcusd"]) == 0
+    s = load_session(good)
+    assert s is not None and s.end_reason == "end" and s.complete

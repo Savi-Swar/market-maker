@@ -185,7 +185,7 @@ sign-offs to Savi.
   first and the print later and counts one execution twice, which is an error of the wiring
   and not of level data: an L2 feed carries the same timestamps. So the session holds each
   event for `reorder_ms` (500) of arrival time and releases by exchange timestamp; an event
-  that still misses its place is counted (`reorder.late`). This is in the L2 models' favor.
+  that still misses its place is counted (`reorder.late`). On the three local recordings this lowered or left the counts of back-of-queue, proportional, touch and trade-through, raised pro-rata's, and moved L3 by under 2%.
   Simulated time is exchange time, so the hold delays no simulated decision.
 - **Alternative:** arrival order (`reorder_ms: 0`), which is what a naive consumer of the two
   channels gets; the gap it adds can be reported as a separate line.

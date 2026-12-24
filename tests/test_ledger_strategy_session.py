@@ -386,9 +386,9 @@ def test_session_reports_chain_breaks_and_gap_reasons() -> None:
     ]:
         s.feed_record(rec)
     feed = s.feed_stats()["pairs"]
-    assert feed["btcusd"]["chain"] == {"checked": 2, "breaks": 1}
+    assert feed["btcusd"]["chain"] == {"checked": 2, "breaks": 1, "unchecked": 0}
     assert feed["btcusd"]["gaps"] == {"chain_break": 1, "reconnect": 1}
-    assert feed["ethusd"]["chain"] == {"checked": 0, "breaks": 0}
+    assert feed["ethusd"]["chain"] == {"checked": 0, "breaks": 0, "unchecked": 0}
     assert feed["ethusd"]["gaps"] == {"reconnect": 1}
 
 

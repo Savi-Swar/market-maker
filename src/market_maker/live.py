@@ -181,4 +181,5 @@ async def run_live(
             check_task.cancel()
             stats["chain_checked"] = sum(chain.checked.values())
             stats["chain_breaks"] = sum(chain.breaks.values())
+            stats["chain_unchecked"] = sum(chain.unchecked.values())
     return stats
