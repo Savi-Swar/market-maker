@@ -67,7 +67,7 @@ def load_session(path: str | Path) -> Session | None:
     final = False
     end_reason = None
     raw = Path(path).read_bytes()
-    for line in raw.decode("utf-8", errors="replace").splitlines():
+    for line in raw.decode("utf-8", errors="replace").split("\n"):  # one JSON object per line
         line = line.strip()
         if not line:
             continue
