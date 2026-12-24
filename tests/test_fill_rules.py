@@ -297,3 +297,63 @@ def test_post_only_reject_and_latency() -> None:
     assert rej.rejected and a.stats["post_only_rejects"] == 1
     assert filled(a) == 1 and o.rem == 3 and a.stats["fills_while_cancelling"] == 1
     assert eng.stats["trades"] == 3
+
+
+# ---- tests added for rules that survived a hand-mutant sweep ----------------------------------
+def test_l3_change_and_print_of_one_execution_leave_the_rest_ahead() -> None:
+    """5 ahead, 3 traded (seen as a print and as a change to 2): exactly 2 stay ahead."""
+    for change_first in (True, False):
+        a = hold_agent("l3")
+        o = place(a, B, 100, 2, active_ts=T0 + 1)
+        pr = sell_print(T0 + 2, 100, 3, passive=1)
+        ch = Change(T0 + 2, 1, B, 100, 2)
+        run([book((100, 5, 1)), Add(T0 + 1, 3, B, 100, 4), *([ch, pr] if change_first else [pr, ch])], [a])
+        assert a.model.ahead_qty(o) == 2, change_first
+
+
+def test_aggressor_remainder_does_not_fill_while_orders_are_ahead() -> None:
+    a = hold_agent("l3")
+    place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 5, 1), asks=((102, 5, 900),)),
+            sell_print(T0 + 2, 100, 2, passive=1, aggr=7),
+            Add(T0 + 2, 7, S, 100, 6),
+            Change(T0 + 2, 1, B, 100, 3),  # 3 still ahead of us
+            Delete(T0 + 2, 7, S, 100, 4),  # remainder deleted while the queue ahead is not empty
+            Add(T0 + 3, 6, B, 99, 1),
+        ],
+        [a],
+    )
+    assert filled(a) == 0
+    assert a.model.stats["remainder_with_ahead"] == 1
+
+
+def test_submit_and_cancel_take_effect_after_the_latency() -> None:
+    from market_maker.strategy import Quote
+
+    a = hold_agent("l3", latency_us=70)
+    a.submit(T0, B, Quote(100, 3))
+    o = a.orders[-1]
+    assert (o.submit_ts, o.active_ts) == (T0, T0 + 70)
+    a.cancel(T0 + 5, B)
+    assert o.cancel_ts == T0 + 75
+
+
+def test_fills_are_marked_at_the_mid_in_force_when_the_timestamp_began() -> None:
+    """Events earlier in the same microsecond (here: the best ask leaves) don't move the mark."""
+    a = hold_agent("l3")
+    place(a, B, 100, 1, active_ts=T0 + 1)
+    run(
+        [
+            book((99, 1, 1), asks=((101, 1, 900), (103, 1, 901))),
+            Add(T0 + 1, 3, B, 98, 1),
+            Delete(T0 + 2, 900, S, 101, 0),  # same ts as the fill: mid 201 -> 202 (x2 units)
+            sell_print(T0 + 2, 100, 1, passive=999_999, aggr=8),
+            Add(T0 + 3, 4, B, 98, 1),
+        ],
+        [a],
+    )
+    assert filled(a) == 1
+    # the real book's mid when T0+2 began: 99 + 101 = 200 (x2 units); after the delete it is 202
+    assert a.ledger.spread2 == 1 * (200 - 2 * 100)

@@ -1,0 +1,166 @@
+"""Hand-mutant sweep over the fill rules: break each rule in a scratch copy of HEAD and check
+that the test suite fails. Usage: ``uv run python -B scripts/mutants.py [--keep]``.
+
+Each mutant replaces one exact snippet (it must occur once). The copy is made with
+``git archive HEAD``, so uncommitted changes are not mutated. Prints one line per mutant and
+exits 1 if any mutant survives.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+Q = "src/market_maker/queue.py"
+E = "src/market_maker/engine.py"
+MUTANTS: list[tuple[str, str, str, str]] = [
+    ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
+    (
+        "per-aggressor credit cap",
+        Q,
+        "room = qty if cap is None else min(qty, cap - order.credit.get(aggr, 0))",
+        "room = qty",
+    ),
+    ("touch fills all", Q, "if self.fills_all:", "if False:"),
+    (
+        "remainder needs empty queue",
+        Q,
+        'if self.ahead_qty(order) > 0:\n            self.stats["remainder_with_ahead"]',
+        'if False:\n            self.stats["remainder_with_ahead"]',
+    ),
+    ("was_ahead set (delete before print)", Q, "if oid in st.was_ahead:", "if oid in st.ahead:"),
+    (
+        "amend-up loses priority",
+        Q,
+        "or ev.side is not order.side or ev.qty > a.book:",
+        "or ev.side is not order.side:",
+    ),
+    ("requeued leaves was_ahead", Q, "st.was_ahead.discard(ev.oid)", "pass"),
+    (
+        "priority violation blocks fill",
+        Q,
+        'if st.ahead_qty > 0:\n            self.stats["priority_violations"]',
+        'if False:\n            self.stats["priority_violations"]',
+    ),
+    (
+        "behind prints deferred to ts end",
+        Q,
+        "st.behind_printed += tr.qty\n        return 0",
+        "return min(order.rem, tr.qty) if st.ahead_qty == 0 else 0",
+    ),
+    (
+        "change/print dedup",
+        Q,
+        "return max(0, min(self.book, self.start - self.traded))",
+        "return max(0, self.book - self.traded)",
+    ),
+    ("l2_back ahead capped to level", Q, "st.ahead = min(st.ahead, float(level_now))", "pass"),
+    ("l2_prop proportional cancels", Q, "st.ahead -= st.ahead * min(1.0, cancels / st.level_start)", "pass"),
+    ("pro-rata share", Q, "tr.qty * order.rem // (level + order.rem)", "tr.qty"),
+    (
+        "l2_back excess-only fill",
+        Q,
+        "return min(order.rem, int(tr.qty - take))",
+        "return min(order.rem, tr.qty)",
+    ),
+    (
+        "trade-through rule",
+        E,
+        "if is_through(o, ev.px):\n                        q = m.shared_through(o, ev, size)",
+        "if False:\n                        q = 0",
+    ),
+    ("crossing strictly better", E, "and strictly_better(o, self.book.best(o.side))", ""),
+    (
+        "aggressive cross L3 only",
+        E,
+        "((aggressive and m.uses_ids) or (not aggressive and a.cross_passive))",
+        "(aggressive or a.cross_passive)",
+    ),
+    ("cross_passive switch", E, "(not aggressive and a.cross_passive)", "(not aggressive)"),
+    (
+        "latency on submit",
+        E,
+        "PaperOrder(self._lid, side, q.px, q.qty, ts, ts + self.latency_us)",
+        "PaperOrder(self._lid, side, q.px, q.qty, ts, ts)",
+    ),
+    ("latency on cancel", E, "o.cancel_ts = ts + self.latency_us", "o.cancel_ts = ts"),
+    (
+        "aggressor remainder rule",
+        E,
+        "self._record(a, o, a.model.shared_remainder(o, oid, ag.rem, ag.size), self.ts)",
+        "pass",
+    ),
+    (
+        "fill priced at ts-start mid",
+        E,
+        "a.ledger.fill(Fill(ts, o.side, o.px, qty, self.mid2_ts, a.model.name))",
+        "a.ledger.fill(Fill(ts, o.side, o.px, qty, self._mid2(), a.model.name))",
+    ),
+]
+
+
+def main() -> int:
+    root = Path(
+        subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    )
+    with tempfile.TemporaryDirectory(prefix="mm-mutants-") as tmp:
+        work = Path(tmp) / "repo"
+        work.mkdir()
+        archive = Path(tmp) / "head.tar"
+        subprocess.run(["git", "archive", "-o", str(archive), "HEAD"], cwd=root, check=True)
+        with tarfile.open(archive) as tf:
+            tf.extractall(work, filter="data")
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        survivors = []
+        for name, rel, old, new in MUTANTS:
+            path = work / rel
+            pristine = path.read_text()
+            if pristine.count(old) != 1:
+                print(f"ERROR  {name}: snippet occurs {pristine.count(old)} times", flush=True)
+                survivors.append(name)
+                continue
+            path.write_text(pristine.replace(old, new))
+            try:
+                p = subprocess.run(
+                    [
+                        "timeout",
+                        "300",
+                        "uv",
+                        "run",
+                        "--frozen",
+                        "python",
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-x",
+                        "-q",
+                        "-p",
+                        "no:cacheprovider",
+                        "--basetemp",
+                        str(Path(tmp) / "bt"),
+                    ],
+                    cwd=work,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+            finally:
+                path.write_text(pristine)
+            failed = [ln.split(" - ")[0] for ln in p.stdout.splitlines() if ln.startswith("FAILED")]
+            if p.returncode == 0:
+                survivors.append(name)
+                print(f"SURVIVED  {name}", flush=True)
+            else:
+                print(f"killed    {name}  ({failed[0] if failed else 'rc=' + str(p.returncode)})", flush=True)
+        print(f"killed {len(MUTANTS) - len(survivors)} of {len(MUTANTS)}")
+        return 1 if survivors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
