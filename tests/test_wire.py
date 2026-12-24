@@ -124,6 +124,30 @@ def test_aggressive_add_is_held_aside_then_settled() -> None:
     b.check()
 
 
+def test_market_buy_without_a_size_is_held_aside_until_its_delete() -> None:
+    """Created with size 0 above every ask; its reports give what is left (once, live, a
+    report said 0 before the delete came). It never rests and none of its lines is an anomaly."""
+    for reports in ([70, 10], [70, 0]):
+        b = Book()
+        b.load(Snapshot(1, ((100, 5, 1),), ((101, 5, 2),)))
+        b.add(Add(10, 7, Side.BID, 99_999_999_900, 0, 1))
+        assert 7 in b.aggressors and 7 not in b.orders and b.best_bid() == 100
+        for left in reports:
+            b.change(Change(10, 7, Side.BID, 101, left, 1))
+            assert 7 in b.aggressors and b.best_bid() == 100
+        b.delete(Delete(10, 7, Side.BID, 101, reports[-1], False))
+        b.settle()
+        assert not b.aggressors and not b.anomalies and b.counts["aggressor_adds"] == 1
+        assert (b.best_bid(), b.best_ask()) == (100, 101)
+    # one still open when its timestamp ends has no size to rest with: dropped and counted
+    b = Book()
+    b.load(Snapshot(1, ((100, 5, 1),), ((101, 5, 2),)))
+    b.add(Add(10, 7, Side.BID, 99_999_999_900, 0, 1))
+    b.settle()
+    assert not b.aggressors and 7 not in b.orders and b.best_bid() == 100
+    assert dict(b.anomalies) == {"aggressor_without_size": 1}
+
+
 def test_book_matches_naive_model_under_random_ops() -> None:
     rng = random.Random(7)
     b = Book()

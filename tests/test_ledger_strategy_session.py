@@ -465,3 +465,24 @@ def test_session_reorders_late_prints_and_reports_them() -> None:
     a_fixed, a_raw = fixed["pairs"]["btcusd"]["agents"], raw["pairs"]["btcusd"]["agents"]
     assert a_raw["naive/l2_back"]["fills"] > a_fixed["naive/l2_back"]["fills"]
     assert raw["feed"]["pairs"]["btcusd"]["reorder"]["late"] > 0
+
+
+def test_events_still_held_go_to_the_engine_ahead_of_a_gap() -> None:
+    from market_maker.config import Config
+    from market_maker.session import Session
+
+    assert Config().reorder_ms == 500.0
+    s = Session(Config(pairs=("btcusd",), round_s=5), None)
+    assert s.reorder["btcusd"].hold_us == 500_000
+    recs = to_records(run_flow(make_flow(11, n=1500), snap_after=30))
+    cut = 900
+    for rec in recs[:cut]:
+        s.feed_record(rec)
+    held = len(s.reorder["btcusd"])
+    seen = s.engines["btcusd"].stats["events"]
+    assert held > 0 and s.seqs["btcusd"].stats["events"] == seen + held
+    s.feed_record({"r": recs[cut - 1]["r"], "c": "gap", "pair": "btcusd", "m": "chain_break"})
+    # they arrived before the break, so they are applied before the book is dropped
+    assert len(s.reorder["btcusd"]) == 0
+    assert s.engines["btcusd"].stats["events"] == seen + held
+    assert s.engines["btcusd"].stats["gaps"] == 1 and not s.seqs["btcusd"].live

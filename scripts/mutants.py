@@ -509,6 +509,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "again.add(pair)  # one more round when the running one ends",
         "pass",
     ),
+    (
+        "a size-0 market order never rests",
+        BK,
+        "if o.qty <= 0:  # a market order still open when its timestamp ends: nothing to rest\n                self.anomalies",
+        "if False:\n                self.anomalies",
+    ),
 ]
 
 
