@@ -9,6 +9,7 @@ exits 1 if any mutant survives.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -382,6 +383,8 @@ def main() -> int:
                         "uv",
                         "run",
                         "--frozen",
+                        "--group",
+                        "train",  # without PyTorch the sequence model's tests skip and its mutants survive
                         "python",
                         "-B",
                         "-m",
@@ -400,6 +403,11 @@ def main() -> int:
                 )
             finally:
                 path.write_text(pristine)
+            last = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""
+            if re.search(r"\b\d+ skipped\b", last):  # a skipped test file would hide its mutants
+                print(f"ERROR  {name}: tests were skipped", flush=True)
+                survivors.append(name)
+                continue
             failed = [ln.split(" - ")[0] for ln in p.stdout.splitlines() if ln.startswith("FAILED")]
             if p.returncode == 0:
                 survivors.append(name)
