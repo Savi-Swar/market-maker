@@ -63,16 +63,21 @@ def run(
     pairs: list[str],
     seconds: float = 0.5,
     sync_waits: tuple[float, ...] = (0.0,),
+    bad_bodies: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, Any]], dict[str, int], list[str]]:
     fetched: list[str] = []
+    bad = list(bad_bodies)  # served first, one per fetch, before the good book
 
     async def fake_fetch(client: Any, pair: str) -> str:
         fetched.append(pair)
+        if bad:
+            return bad.pop(0)
         return json.dumps({"microtimestamp": "1", "bids": [], "asks": []})
 
     monkeypatch.setattr(live, "connect", FakeConnect(sockets))
     monkeypatch.setattr(live, "fetch_book", fake_fetch)
     monkeypatch.setattr(live, "SYNC_WAITS_S", sync_waits)
+    monkeypatch.setattr(live, "REST_RETRY_S", 0.0)
     records: list[dict[str, Any]] = []
     stats = asyncio.run(live.run_live(pairs, records.append, now_us() + int(seconds * 1e6), check_s=3600.0))
     return records, stats, fetched
@@ -315,3 +320,35 @@ def test_live_command_marks_a_session_whose_client_failed(
     assert main(["live", "--minutes", "1", "--out", str(good), "--pairs", "btcusd"]) == 0
     s = load_session(good)
     assert s is not None and s.end_reason == "end" and s.complete
+
+
+def test_a_rest_body_that_is_not_a_book_is_fetched_again_and_never_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error page served with status 200, a body cut off, a book with a price off the grid:
+    the session would refuse each and end. The client treats them as failed fetches."""
+    bad = (
+        json.dumps({"status": "error", "reason": "try again"}),
+        '{"microtimestamp": "1", "bids": [',
+        json.dumps({"microtimestamp": "1", "bids": [["49744.61063961", "1.0", "7"]], "asks": []}),
+    )
+    ws = FakeWS([ack("live_orders_btcusd"), ack("live_trades_btcusd")])
+    records, stats, fetched = run(monkeypatch, [ws], ["btcusd"], bad_bodies=bad)
+    rest = [r for r in records if r["c"] == "rest"]
+    assert len(fetched) == 4 and stats["rest_errors"] == 3 and stats["snapshots"] == 1
+    assert [json.loads(r["m"]) for r in rest] == [{"microtimestamp": "1", "bids": [], "asks": []}]
+    assert live.REST_RETRY_S == 0.0  # patched here; the default is checked below
+
+
+def test_client_stats_count_order_messages_the_chain_could_not_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_id = json.dumps({**json.loads(order("x", None)), "event_id": None})
+    ws = FakeWS([ack("live_orders_btcusd"), ack("live_trades_btcusd"), order("e1", None), no_id, no_id])
+    records, stats, _ = run(monkeypatch, [ws], ["btcusd"])
+    assert stats["chain_unchecked"] == 2 and stats["chain_breaks"] == 0
+    assert not [r for r in records if r["c"] == "gap" and r["m"] == "chain_break"]
+
+
+def test_rest_retry_wait_default() -> None:
+    assert live.REST_RETRY_S == 2.0

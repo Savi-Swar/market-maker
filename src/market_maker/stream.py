@@ -4,8 +4,9 @@ The live client subscribes first, then fetches a REST snapshot, so order events 
 before the snapshot must be buffered and replayed on top of it. The sequencer:
 
 - starts in SYNCING and buffers every order or trade event;
-- on a Snapshot, checks that the buffer reaches back to the snapshot (its first event is at or
-  before the snapshot's exchange time; Bitstamp's REST book is served about a second old, so
+- on a Snapshot, checks that the buffer reaches back to the snapshot (its first order message
+  is at or before the snapshot's exchange time; a print does not count, because a print can
+  arrive late and says nothing about which order messages were received; Bitstamp's REST book is served about a second old, so
   a snapshot taken right after subscribing can predate the stream and leave a hole). A
   snapshot that is too old is refused and the sequencer keeps waiting (the client retries).
   A valid one is emitted, then the buffered events at or after its exchange time (the book
@@ -16,7 +17,7 @@ before the snapshot must be buffered and replayed on top of it. The sequencer:
 
 The sequencer emits events in the order it is given them and counts out-of-order exchange
 timestamps. Putting the two channels of a pair back into exchange-time order is the job of
-``Reorder``, which the session runs in front of it.
+``Reorder``, which the session runs after it.
 """
 
 from __future__ import annotations
@@ -102,7 +103,8 @@ class Sequencer:
             if self.live:
                 self.stats["snapshots_ignored_live"] += 1
                 return
-            if not self.buffer or self.buffer[0].ts > ev.ts:
+            first = next((e for e in self.buffer if not isinstance(e, Trade)), None)
+            if first is None or first.ts > ev.ts:
                 self.stats["snapshots_too_old"] += 1
                 return
             self.stats["snapshots"] += 1

@@ -212,6 +212,23 @@ def test_sequencer_buffers_replays_and_refuses_old_snapshots() -> None:
     assert isinstance(out[0], Gap) and out[0].ts == 500 and not s.live
 
 
+def test_snapshot_must_reach_back_to_the_first_order_message_not_to_a_late_print() -> None:
+    """A print can arrive late, behind order messages with later timestamps. A buffer that opens
+    with such a print does not hold the order messages from the print's time on, so a snapshot
+    stamped between the print and the first order message leaves a hole and is refused."""
+    s = Sequencer()
+    late_print = Trade(40, 1, 10, 1, Side.BID, 3, 2)
+    first_order = Add(100, 1, Side.BID, 10, 1)
+    assert list(s.push(late_print)) == [] and list(s.push(first_order)) == []
+    assert list(s.push(Snapshot(50, (), ()))) == [] and s.stats["snapshots_too_old"] == 1 and not s.live
+    snap = Snapshot(100, (), ())
+    assert list(s.push(snap)) == [snap, first_order] and s.live
+    # prints alone say nothing about the order messages: no snapshot is accepted on them
+    t = Sequencer()
+    assert list(t.push(late_print)) == []
+    assert list(t.push(Snapshot(40, (), ()))) == [] and t.stats["snapshots_too_old"] == 1 and not t.live
+
+
 def test_sequencer_counts_backwards_timestamps() -> None:
     s = Sequencer()
     list(s.push(Add(1, 1, Side.BID, 1, 1)))
