@@ -96,9 +96,9 @@ jobs:
           for i in 1 2 3 4 5; do
             if git push -q origin forward-results; then exit 0; fi
             sleep $((i * 10))
-            git pull -q --rebase origin forward-results
+            git pull -q --rebase origin forward-results || true
           done
-          echo "push failed after 5 tries"
+          echo "::warning::session $START: push to forward-results failed after 5 tries; the artifact has the only copy"
       - name: Keep a copy as an artifact
         if: always()
         uses: actions/upload-artifact@v4

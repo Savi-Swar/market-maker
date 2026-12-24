@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+LV = "src/market_maker/live.py"
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
 SE = "src/market_maker/session.py"
@@ -300,6 +301,145 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         SE,
         "for side in (Side.BID, Side.ASK):\n        for px, lvl in ref.levels[side].items():",
         "for side in (Side.BID,):\n        for px, lvl in ref.levels[side].items():",
+    ),
+    # ---- forward test: live client, missed-message chain, scorer, grader ----
+    (
+        "missed message writes a gap line",
+        LV,
+        'on_record({"r": now_us(), "c": "gap", "pair": cp, "m": "chain_break"})',
+        "pass",
+    ),
+    (
+        "missed message fetches a new snapshot",
+        LV,
+        "if cp is not None and cp in confirmed:\n                                tasks.append(asyncio.create_task(sync_snapshots(cp)))\n                        on_record(",
+        "if False:\n                                tasks.append(asyncio.create_task(sync_snapshots(cp)))\n                        on_record(",
+    ),
+    ("a new connection starts a new chain", LV, "                chain.reset()\n", ""),
+    (
+        "stop hook is polled",
+        LV,
+        "return now_us() >= stop_at_us or (stop is not None and stop())",
+        "return now_us() >= stop_at_us",
+    ),
+    (
+        "reconnect writes a gap for every pair",
+        LV,
+        'on_record({"r": now_us(), "c": "gap", "pair": None, "m": "reconnect"})',
+        "pass",
+    ),
+    ("sync snapshot after both subscriptions", LV, "if confirmed[cp] == 2:", "if confirmed[cp] == 3:"),
+    ("chain: a mismatch is a break", W, "if pre != last:", "if False:"),
+    ("chain: channels chain separately", W, 'ch = str(msg.get("channel", ""))', 'ch = ""'),
+    (
+        "chain: a null predecessor is a break",
+        W,
+        "if not isinstance(eid, str):\n            return False",
+        "if not isinstance(eid, str) or not isinstance(pre, str):\n            return False",
+    ),
+    (
+        "chain: goes on from the message received",
+        W,
+        "self._last[ch] = eid",
+        "self._last[ch] = pre if isinstance(pre, str) else eid",
+    ),
+    (
+        "session starts a new chain on reconnect",
+        SE,
+        "self.chain.reset()  # reconnect: every channel starts a new chain",
+        "pass",
+    ),
+    ("session counts gap reasons", SE, "self.gap_reasons[p][ev.reason] += 1", "pass"),
+    (
+        "scorer: bps of notional",
+        SC,
+        "return None if den <= 0 else 1e4 * num / den",
+        "return None if den <= 0 else num / den",
+    ),
+    ("scorer: net P&L subtracts fees", SC, "_bps(pre - fee, notional)", "_bps(pre + fee, notional)"),
+    (
+        "scorer: gap over the sessions that ran both",
+        SC,
+        "both = [s for s in sessions if name in s.agents.get(pair, {}) and ref in s.agents.get(pair, {})]",
+        "both = list(sessions)",
+    ),
+    (
+        "scorer: fill ratio is model over L3",
+        SC,
+        '"fill_ratio": None if n_ref <= 0 else n_m / n_ref,',
+        '"fill_ratio": None if n_ref <= 0 else n_ref / max(n_m, 1e-9),',
+    ),
+    (
+        "scorer: P&L gap sign",
+        SC,
+        '"pnl_gap_bps": _bps(p_m - p_ref, n_ref),',
+        '"pnl_gap_bps": _bps(p_ref - p_m, n_ref),',
+    ),
+    (
+        "scorer: each markout horizon reads its own sum",
+        SC,
+        '_bps(_sum(sessions, pair, name, "adverse_usd", h), notional)',
+        '_bps(_sum(sessions, pair, name, "adverse_usd", "60"), notional)',
+    ),
+    ("scorer: select by commit", SC, "if commit is not None and s.commit != commit:", "if False:"),
+    (
+        "scorer: select by start time",
+        SC,
+        "if since_unix is not None and s.started_unix < since_unix:",
+        "if False:",
+    ),
+    (
+        "scorer: select by end time",
+        SC,
+        "if until_unix is not None and s.started_unix >= until_unix:",
+        "if False:",
+    ),
+    ("scorer: select by length", SC, "if s.hours < min_hours:", "if False:"),
+    ("scorer: a killed session is not complete", SC, 'complete = kind == "final"', "complete = True"),
+    ("scorer: hours from the wall clock", SC, 'get("wall_s", 0.0)) / 3600.0', 'get("wall_s", 0.0)) / 60.0'),
+    (
+        "scorer: interval is the 2.5th to 97.5th percentile",
+        SC,
+        "return (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])",
+        "return (vals[0], vals[-1])",
+    ),
+    (
+        "scorer: chain breaks per million",
+        SC,
+        "1e6 * chain_breaks / chain_checked if chain_checked else None",
+        "1e3 * chain_breaks / chain_checked if chain_checked else None",
+    ),
+    (
+        "scorer: book checks weighted by their count",
+        SC,
+        'checks += n * float(bc.get("all_levels_qty_match", 0.0) if n else 0.0)',
+        'checks += float(bc.get("all_levels_qty_match", 0.0) if n else 0.0)',
+    ),
+    (
+        "scorer: lowest id overlap",
+        SC,
+        'min_j = min(min_j, float(bc.get("min_order_id_jaccard", 1.0)))',
+        'min_j = max(min_j, float(bc.get("min_order_id_jaccard", 1.0)))',
+    ),
+    ("grader: lower bound is inclusive", SC, 'val >= c["lo"]', 'val > c["lo"]'),
+    ("grader: upper bound is inclusive", SC, 'val <= c["hi"]', 'val < c["hi"]'),
+    (
+        "grader: a missing value is no_data",
+        SC,
+        '"result": "no_data" if ok is None else ("pass" if ok else "fail"),',
+        '"result": "pass" if ok is None or ok else "fail",',
+    ),
+    (
+        "grader: identity needs at least one session",
+        SC,
+        'ok: bool | None = bool(val) and out.get("sessions", 0) > 0',
+        "ok: bool | None = bool(val)",
+    ),
+    (
+        "grader: identity reads every agent",
+        SC,
+        'val = all(a.get("identity_ok", False) for p in',
+        'val = any(a.get("identity_ok", False) for p in',
     ),
 ]
 
