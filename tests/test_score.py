@@ -545,6 +545,11 @@ def test_agent_hours_and_complete_count(tmp_path: Path) -> None:
     ]
     assert out["inputs"][0]["sha256"] == hashlib.sha256(files[0].read_bytes()).hexdigest()
     assert out["inputs"][0]["started_unix"] == 1 and out["inputs"][1]["hours"] == 2.0
+    # an end line with no final line before it (the last round is all that was written): not complete
+    cut = tmp_path / "f.jsonl"
+    cut.write_text(files[2].read_text() + json.dumps({"kind": "end", "reason": "end"}) + "\n")
+    f = load_session(cut)
+    assert f is not None and f.end_reason == "end" and not f.complete
 
 
 def test_the_same_session_is_counted_once_and_a_second_file_for_it_is_refused(tmp_path: Path) -> None:
