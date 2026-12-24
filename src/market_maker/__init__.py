@@ -10,7 +10,7 @@ from pathlib import Path
 
 from market_maker.config import Config
 from market_maker.recorder import RecordWriter, now_us, read_records
-from market_maker.score import load_all, score, select
+from market_maker.score import grade, load_all, score, select
 from market_maker.session import Session
 
 
@@ -78,6 +78,8 @@ def cmd_score(args: argparse.Namespace) -> int:
         min_hours=args.min_hours,
     )
     out = score(sessions, reps=args.reps)
+    if args.bands:
+        out["grade"] = grade(out, json.loads(Path(args.bands).read_text()))
     text = json.dumps(out, indent=1, sort_keys=True)
     if args.out:
         Path(args.out).write_text(text + "\n")
@@ -112,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--min-hours", type=float, default=0.0)
     sc.add_argument("--reps", type=int, default=2000)
     sc.add_argument("--out", default=None)
+    sc.add_argument("--bands", default=None, help="frozen bands JSON to grade against")
     sc.set_defaults(fn=cmd_score)
     args = ap.parse_args(argv)
     return int(args.fn(args))

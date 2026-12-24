@@ -309,3 +309,59 @@ def load_all(paths: Iterable[str | Path]) -> list[Session]:
         if s is not None:
             out.append(s)
     return out
+
+
+# ---- grading against frozen bands ------------------------------------------------------------
+def _lookup(out: dict[str, Any], claim: dict[str, Any]) -> float | None:
+    """Value a claim refers to: ``pairs.<pair>.<agent>.<metric>`` or ``...vs_l3.<metric>``."""
+    a = out.get("pairs", {}).get(claim["pair"], {}).get(claim["agent"])
+    if a is None:
+        return None
+    node: Any = a.get("vs_l3", {}) if claim.get("vs_l3") else a
+    v = node.get(claim["metric"])
+    return None if v is None else float(v)
+
+
+def grade(out: dict[str, Any], bands: dict[str, Any]) -> dict[str, Any]:
+    """Grade a ``score`` output against a bands file.
+
+    Bands file: ``{"version": ..., "claims": [...]}``; each claim has an ``id`` and either
+    ``pair``, ``agent``, ``metric`` (optionally ``vs_l3: true``) with ``lo`` and/or ``hi``
+    (inclusive), or ``kind: "identity"`` (every agent's identity holds), or
+    ``kind: "feed"`` with ``pair``, ``metric`` and bounds on the feed-health value. A claim
+    whose value is missing is graded ``no_data``, never pass.
+    """
+    results = []
+    for c in bands["claims"]:
+        kind = c.get("kind", "metric")
+        val: float | bool | None
+        if kind == "identity":
+            val = all(a.get("identity_ok", False) for p in out.get("pairs", {}).values() for a in p.values())
+            ok: bool | None = bool(val) and out.get("sessions", 0) > 0
+        else:
+            if kind == "feed":
+                v = out.get("feed", {}).get(c["pair"], {}).get(c["metric"])
+                val = None if v is None else float(v)
+            else:
+                val = _lookup(out, c)
+            if val is None:
+                ok = None
+            else:
+                ok = (c.get("lo") is None or val >= c["lo"]) and (c.get("hi") is None or val <= c["hi"])
+        results.append(
+            {
+                "id": c["id"],
+                "value": val,
+                "lo": c.get("lo"),
+                "hi": c.get("hi"),
+                "result": "no_data" if ok is None else ("pass" if ok else "fail"),
+            }
+        )
+    n = len(results)
+    return {
+        "claims": results,
+        "passed": sum(r["result"] == "pass" for r in results),
+        "failed": sum(r["result"] == "fail" for r in results),
+        "no_data": sum(r["result"] == "no_data" for r in results),
+        "total": n,
+    }

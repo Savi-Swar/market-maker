@@ -138,3 +138,39 @@ def test_score_cli(tmp_path: Path) -> None:
     assert main(["score", str(a), str(b), "--commit", "x", "--reps", "50", "--out", str(out)]) == 0
     got = json.loads(out.read_text())
     assert got["sessions"] == 1 and got["commits"] == ["x"]
+
+
+def test_grade_bands_pass_fail_and_no_data(tmp_path: Path) -> None:
+    from market_maker.score import grade
+
+    s1 = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1), "naive/touch": agent(200, 2)})
+    s2 = write_session(tmp_path / "b.jsonl", {"naive/l3": agent(300, -3), "naive/touch": agent(600, 0)})
+    out = score([s for s in (load_session(s1), load_session(s2)) if s], reps=50)
+    bands = {
+        "claims": [
+            {
+                "id": "c1",
+                "pair": "btcusd",
+                "agent": "naive/l3",
+                "metric": "pnl_prefee_bps",
+                "lo": -60,
+                "hi": -40,
+            },
+            {"id": "c2", "pair": "btcusd", "agent": "naive/l3", "metric": "pnl_prefee_bps", "hi": -51},
+            {
+                "id": "c3",
+                "pair": "btcusd",
+                "agent": "naive/touch",
+                "vs_l3": True,
+                "metric": "fill_ratio",
+                "lo": 2,
+            },
+            {"id": "c4", "pair": "btcusd", "agent": "as/l3", "metric": "pnl_prefee_bps", "lo": 0},
+            {"id": "c5", "kind": "identity"},
+            {"id": "c6", "kind": "feed", "pair": "btcusd", "metric": "all_levels_match_mean", "lo": 0.99},
+        ]
+    }
+    g = grade(out, bands)
+    got = {r["id"]: r["result"] for r in g["claims"]}
+    assert got == {"c1": "pass", "c2": "fail", "c3": "pass", "c4": "no_data", "c5": "pass", "c6": "pass"}
+    assert (g["passed"], g["failed"], g["no_data"], g["total"]) == (4, 1, 1, 6)
