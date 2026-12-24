@@ -114,7 +114,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     messages with a later exchange timestamp: 8 to 9 ms late at the median, 168 ms at most.
     In arrival order a level model sees the level shrink, then the print, and counts one
     execution twice (in the test, 3 lots where 1 traded); the order-level model matches the
-    print to the order it hit and is unaffected. The session now holds events 500 ms and
+    print to the order it hit and barely moves (1,604 to 1,599 fills on BTC/USD in those
+    hours). The session now holds events 500 ms and
     feeds every model in exchange-time order, prints first inside a timestamp. Replayed
     through the fixed code, the same hours give no event out of place (0 of 3,474,193), no
     book anomaly, and 16 of 16 book checks exact; in arrival order 29,100 events are out of
@@ -137,12 +138,26 @@ work; it applies the same question to a live crypto venue whose public feed is o
   those 628, 501 crossed the rebuilt book, so the venue refused them; the other 127 did not
   cross it, and why they were deleted is not known (a reviewer's recording shows the same
   split: 971 crossing, 425 not). Replaying it with the naive strategy, the L3 model counts 51 fills on
-  BTC/USD and 39 on ETH/USD. The five L2 models count 134 to 239 and 264 to 307, because most
+  BTC/USD and 39 on ETH/USD. The five L2 models count 134 to 265 and 264 to 310, because most
   of what crosses their quote is a maker-or-cancel order that would have been refused; exact
   queue position without order types counts 143 and 267. The L2 model that trusts only
-  prints counts 31 and 10: it misses the immediate-or-cancel orders. A second, 12-minute
-  recording gives the same order: L3 214 and 102, the five L2 models 561 to 762 and 823 to
-  851, prints only 122 and 44. The forward test measures what this does to P&L.
+  prints counts 29 and 10: it misses the immediate-or-cancel orders. A second, 12-minute
+  recording gives the same order: L3 210 and 102, the five L2 models 559 to 832 and 824 to
+  856, prints only 104 and 41. The forward test measures what this does to P&L.
+  - *Corrected 2026-12-24.* The counts first published here came from replays that fed the
+    models in arrival order, in which a print can arrive after order messages with a later
+    exchange timestamp and be counted a second time by a level model (see the feed facts
+    below). They were: first recording, L3 51 and 39, the five L2 models 134 to 239 and 264
+    to 307, prints only 31 and 10; second recording, L3 214 and 102, L2 561 to 762 and 823
+    to 851, prints only 122 and 44. The counts above are the same two recordings through the
+    fixed code in exchange-time order; the fixed code run in arrival order gives the old
+    counts again, number for number.
+  - The change is small and not in one direction. Back of queue, proportional, touch and
+    trade-through fell or stayed (BTC/USD, second recording: 569, 577, 635, 561 to 566, 570,
+    625, 559); pro-rata rose (239 to 265 and 762 to 832 on BTC/USD); L3 went from 214 to
+    210 on one pair of one recording. As a ratio to L3 the five L2 models went from 2.6-4.7
+    to 2.6-5.2 times (BTC/USD) and stayed at 6.8-7.9 times (ETH/USD) on the first
+    recording, and from 2.6-3.6 to 2.7-4.0 and 8.1-8.3 to 8.1-8.4 on the second.
 - **Book rebuild against the venue.** The rebuilt book is compared with later REST snapshots
   at each snapshot's own exchange time: every level's size and every order id. In two live
   runs of this code on 2026-12-24 (local, not results) it was equal in 80 of 80 checks: 10
