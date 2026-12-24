@@ -47,7 +47,7 @@ sign-offs to Savi.
 ### D-3 Host for the forward test: this repo's scheduled workflow (M)
 
 - **Default:** a GitHub Actions workflow in this public repo runs one live session at a time
-  (`concurrency: forward`, about 320 minutes, under the 340-minute command cap), every 6 hours,
+  (`concurrency: forward`, 330 minutes, inside the 355-minute job limit), every 6 hours,
   and commits each session's aggregate JSON to the `forward-results` branch. The job is green
   whatever the session's exit code, so failures do not email Savi; the exit code is data.
 - **Alternatives:** `~/Projects/bin/offload` dispatched from the Mac (needs the Mac awake and on
@@ -164,7 +164,7 @@ sign-offs to Savi.
 
 ### D-16 Sessions (M)
 
-- **Default:** each session starts flat, runs about 320 minutes, and marks any inventory left at
+- **Default:** each session starts flat, runs 330 minutes, and marks any inventory left at
   the end at the mid (no simulated flattening cost). Inventory does not carry across sessions.
 - Savi: ______
 

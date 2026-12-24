@@ -1,0 +1,109 @@
+name: session
+
+# One live paper-trading session at a time on Bitstamp's public feed (DECISIONS D-3).
+# Output is aggregate JSON only (no prices, order ids or book levels); it is committed to the
+# forward-results branch. No raw market data is written anywhere on the runner.
+# The job is green whatever the session's exit code; the exit code is recorded as data.
+
+on:
+  schedule:
+    - cron: "7 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: session length in minutes
+        default: "330"
+      ref:
+        description: code ref to run (main until the pin tag exists)
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: forward
+  cancel-in-progress: false
+
+env:
+  # Schedule runs use these; the pin tag replaces main here before scored sessions.
+  CODE_REF: ${{ inputs.ref || 'main' }}
+  MINUTES: ${{ inputs.minutes || '330' }}
+
+jobs:
+  session:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CODE_REF }}
+          path: code
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: code/uv.lock
+      - name: Install
+        working-directory: code
+        run: uv sync --frozen -q
+      - name: Live session
+        id: live
+        working-directory: code
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          start=$(date -u +%Y%m%dT%H%M%SZ)
+          echo "start=$start" >> "$GITHUB_OUTPUT"
+          timeout --kill-after=60 "$((MINUTES + 10))m" \
+            uv run --frozen market-maker live --minutes "$MINUTES" --out "$RUNNER_TEMP/out/session.jsonl"
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          echo "--- rc=$rc"
+          exit 0
+      - name: Commit aggregates to forward-results
+        if: always()
+        env:
+          RC: ${{ steps.live.outputs.rc }}
+          START: ${{ steps.live.outputs.start }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          f="$RUNNER_TEMP/out/session.jsonl"
+          if [ ! -s "$f" ] || [ -z "${START:-}" ]; then echo "no session output"; exit 0; fi
+          sha=$(git -C code rev-parse HEAD)
+          git clone -q --no-checkout "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" res
+          cd res
+          git config user.name "github-actions[bot]"
+          git config user.email "41898729+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin forward-results >/dev/null; then
+            git checkout -q forward-results
+          else
+            git checkout -q --orphan forward-results
+            git rm -rqf . || true
+            printf '# forward-results\n\nAggregate session output from the session workflow. No raw market data.\n' > README.md
+            git add README.md
+          fi
+          d="sessions/${START:0:4}/${START:4:2}"
+          mkdir -p "$d"
+          name="$d/$START-$RUN_ID-$RUN_ATTEMPT"
+          cp "$f" "$name.jsonl"
+          printf '{"rc": %s, "run_id": %s, "attempt": %s, "code_ref": "%s", "code_sha": "%s", "minutes": %s}\n' \
+            "${RC:-null}" "$RUN_ID" "$RUN_ATTEMPT" "$CODE_REF" "$sha" "$MINUTES" > "$name.meta.json"
+          git add "$name.jsonl" "$name.meta.json"
+          git commit -qm "session $START (run $RUN_ID, rc ${RC:-none})"
+          for i in 1 2 3 4 5; do
+            if git push -q origin forward-results; then exit 0; fi
+            sleep $((i * 10))
+            git pull -q --rebase origin forward-results
+          done
+          echo "push failed after 5 tries"
+      - name: Keep a copy as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 30
+          if-no-files-found: ignore
