@@ -386,6 +386,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "for side in (Side.BID, Side.ASK):\n        for px, lvl in ref.levels[side].items():",
         "for side in (Side.BID,):\n        for px, lvl in ref.levels[side].items():",
     ),
+    (
+        "validation skill is the loss ratio",
+        SQ,
+        '"val_skill": 1.0 - best / zero if zero > 0 else 0.0,',
+        '"val_skill": best / zero if zero > 0 else 0.0,',
+    ),
 ]
 
 

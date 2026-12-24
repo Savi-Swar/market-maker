@@ -104,7 +104,16 @@ def test_learns_a_lagged_pattern_that_a_ridge_on_the_current_row_cannot(
     # it: windows ending at samples 11..3189, which is 3,179.
     assert (t["fit_windows"], t["val_windows"]) == (3179, 800)
     # validation loss averages both labels; the noise one stays near 1, so 0.6 is the bar
-    assert min(t["val_mse_by_epoch"]) < 0.6 * t["val_mse_zero"]
+    assert min(t["val_mse_by_epoch"]) < 0.6 * t["val_mse_zero"] and t["val_skill"] > 0.4
+
+
+def test_a_model_fitted_to_noise_reports_no_skill() -> None:
+    x, y, ts, seg = lagged(n=3000, seed=2)
+    noise = np.random.default_rng(5).normal(size=y.shape)
+    spec = fit_seq(x, noise, ts, seg, int(ts[-1]) + 1, 2 * SEC, ("a", "b", "c"), FEATURES, SMALL)
+    t = spec.trained
+    assert abs(t["val_skill"]) < 0.03, t["val_skill"]
+    assert t["val_skill"] == pytest.approx(1 - min(t["val_mse_by_epoch"]) / t["val_mse_zero"])
 
 
 def test_training_reads_nothing_at_or_after_the_cut(

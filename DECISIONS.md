@@ -218,7 +218,10 @@ sign-offs to Savi.
   last 20% of the development window, after a purge gap, picks the epoch to keep. Training
   uses PyTorch on a CPU; a session runs the trained model through a numpy forward pass that
   is tested against PyTorch, so runners need no PyTorch. The input is the hand features, not
-  raw book levels (the DeepLOB input stays the alternative in D-18).
+  raw book levels (the DeepLOB input stays the alternative in D-18). A model file records
+  the share of a zero forecast's validation loss that its kept epoch removes (`val_skill`);
+  proposed rule: a model with `val_skill` at or below 0 is reported as such and is not given
+  to a session.
 - **Alternatives:** raw top-10 levels as input; a small transformer in place of the GRU; a
   longer window; Huber loss for the heavy-tailed labels; classification with a dead band.
 - Savi: ______

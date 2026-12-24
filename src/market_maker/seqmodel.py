@@ -261,6 +261,7 @@ def fit_seq(
             if bad >= c.patience:
                 break
     assert best_state is not None
+    zero = float((ys[val_ends] ** 2).mean())  # validation loss of a zero forecast
     w = {k: t.double().numpy() for k, t in best_state.items()}
     return SeqSpec(
         names,
@@ -286,7 +287,10 @@ def fit_seq(
             "until_ts": int(until_ts),
             "val_start_ts": int(val_start),
             "val_mse_by_epoch": [float(v) for v in history],
-            "val_mse_zero": float((ys[val_ends] ** 2).mean()),
+            "val_mse_zero": zero,
+            # share of the validation loss of a zero forecast that the kept epoch removes
+            # (0 or below: no better than forecasting 0 on its own validation rows)
+            "val_skill": 1.0 - best / zero if zero > 0 else 0.0,
             "config": asdict(c),
             "torch": str(torch.__version__),
             "seconds": round(time.time() - started, 1),
