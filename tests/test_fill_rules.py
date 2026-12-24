@@ -1,0 +1,299 @@
+"""One scenario per fill rule. Each test fails if its rule is removed or changed.
+
+Book: bids at 100 and below, asks at 101 and above, prices in ticks. Paper orders are placed
+directly (no strategy) with zero latency unless a test says otherwise.
+"""
+
+from __future__ import annotations
+
+from market_maker.engine import Agent, PairEngine
+from market_maker.events import Add, Change, Delete, Event, Side, Snapshot, Trade
+from market_maker.queue import MODELS
+from tests.helpers import SPEC, filled, hold_agent, place
+
+B, S = Side.BID, Side.ASK
+T0 = 1_000
+
+
+def book(*bids: tuple[int, int, int], asks: tuple[tuple[int, int, int], ...] = ((101, 10, 900),)) -> Snapshot:
+    """bids/asks as (px, qty, oid)."""
+    return Snapshot(T0, tuple(bids), asks)
+
+
+def run(events: list[Event], agents: list[Agent]) -> PairEngine:
+    eng = PairEngine("btcusd", SPEC.price_decimals, agents)
+    for e in events:
+        eng.on_event(e)
+    eng.flush()
+    return eng
+
+
+def all_agents(**kw: bool) -> dict[str, Agent]:
+    return {m: hold_agent(m, **kw) for m in MODELS}
+
+
+def sell_print(ts: int, px: int, qty: int, passive: int, aggr: int = 999) -> Trade:
+    return Trade(ts, ts, px, qty, S, passive, aggr)
+
+
+def fills(agents: dict[str, Agent]) -> dict[str, int]:
+    return {m: filled(a) for m, a in agents.items()}
+
+
+# ---- L3: queue ahead -------------------------------------------------------------------------
+def test_l3_fills_on_a_print_behind_us_only_after_the_queue_ahead_is_gone() -> None:
+    ag = all_agents()
+    for a in ag.values():
+        place(a, B, 100, 2, active_ts=T0 + 1)
+    ev: list[Event] = [
+        book((100, 5, 1), (100, 3, 2)),
+        Add(T0 + 1, 3, B, 100, 4),  # behind us (we activate at T0+1 before this event)
+        sell_print(T0 + 2, 100, 5, passive=1),  # ahead order 1 filled: not us
+        Delete(T0 + 2, 1, B, 100, 0),
+        Delete(T0 + 3, 2, B, 100, 0),  # ahead order 2 cancelled
+        sell_print(T0 + 4, 100, 2, passive=3),  # behind order printed: would have been us
+        Change(T0 + 4, 3, B, 100, 2),
+        Add(T0 + 5, 4, B, 99, 1),
+    ]
+    run(ev, list(ag.values()))
+    got = fills(ag)
+    assert got["l3"] == 2
+    # L2 back-of-queue assumes the cancel came from behind: still 3 ahead, no fill
+    assert got["l2_back"] == 0
+    assert got["touch"] == 2  # any print at our price
+    assert got["through"] == 0  # never at our own price
+    assert got["pro_rata"] == 2 * 2 // (4 + 2)  # share of a 2-unit print: rounds down to 0
+
+
+def test_l3_waits_for_same_timestamp_cancels_ahead() -> None:
+    """The print behind us arrives before the cancel of the last order ahead, same microsecond."""
+    a = hold_agent("l3")
+    place(a, B, 100, 2, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 5, 1)),
+            Add(T0 + 1, 3, B, 100, 4),
+            sell_print(T0 + 2, 100, 2, passive=3),
+            Delete(T0 + 2, 1, B, 100, 5),
+            Change(T0 + 2, 3, B, 100, 2),
+            Add(T0 + 3, 4, B, 99, 1),
+        ],
+        [a],
+    )
+    assert filled(a) == 2 and a.model.stats["priority_violations"] == 0
+
+
+def test_l3_print_on_an_ahead_order_after_its_delete_is_not_ours() -> None:
+    a = hold_agent("l3")
+    place(a, B, 100, 2, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 5, 1)),
+            Add(T0 + 1, 3, B, 100, 4),
+            Delete(T0 + 2, 1, B, 100, 0),  # the fill's delete arrives before its print
+            sell_print(T0 + 2, 100, 5, passive=1),
+            Add(T0 + 3, 4, B, 99, 1),
+        ],
+        [a],
+    )
+    assert filled(a) == 0
+
+
+def test_l3_counts_a_priority_violation_and_does_not_fill() -> None:
+    a = hold_agent("l3")
+    place(a, B, 100, 2, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 5, 1)),
+            Add(T0 + 1, 3, B, 100, 4),
+            sell_print(T0 + 2, 100, 2, passive=3),  # behind us printed while order 1 still rests
+            Change(T0 + 2, 3, B, 100, 2),
+            Add(T0 + 3, 4, B, 99, 1),
+        ],
+        [a],
+    )
+    assert filled(a) == 0 and a.model.stats["priority_violations"] == 1
+
+
+def test_l3_order_amended_up_falls_behind_us() -> None:
+    a = hold_agent("l3")
+    place(a, B, 100, 2, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 5, 1)),
+            Change(T0 + 1, 1, B, 100, 9),  # amended up: loses priority, now behind us
+            sell_print(T0 + 2, 100, 3, passive=1),
+            Change(T0 + 2, 1, B, 100, 6),
+            Add(T0 + 3, 4, B, 99, 1),
+        ],
+        [a],
+    )
+    assert filled(a) == 2
+
+
+def test_l3_partial_fills_of_ahead_orders_reduce_the_queue_once() -> None:
+    """Change and print of the same execution, in either order, count once."""
+    for change_first in (True, False):
+        a = hold_agent("l3")
+        place(a, B, 100, 2, active_ts=T0 + 1)
+        pr = sell_print(T0 + 2, 100, 3, passive=1)
+        ch = Change(T0 + 2, 1, B, 100, 2)
+        run(
+            [
+                book((100, 5, 1)),
+                Add(T0 + 1, 3, B, 100, 4),
+                *([ch, pr] if change_first else [pr, ch]),
+                sell_print(T0 + 3, 100, 2, passive=1),  # the remaining 2 ahead
+                Delete(T0 + 3, 1, B, 100, 0),
+                sell_print(T0 + 4, 100, 1, passive=3),  # now behind us
+                Add(T0 + 5, 4, B, 99, 1),
+            ],
+            [a],
+        )
+        assert filled(a) == 1, change_first
+
+
+# ---- L2 models ------------------------------------------------------------------------------
+def test_l2_back_and_prop_differ_on_cancels() -> None:
+    ag = {m: hold_agent(m) for m in ("l2_back", "l2_prop")}
+    for a in ag.values():
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 50, 1), (100, 50, 2)),
+            Delete(T0 + 1, 1, B, 100, 50),  # half the level cancels (ahead of us, in fact)
+            Add(T0 + 2, 5, B, 99, 1),
+            sell_print(T0 + 3, 100, 60, passive=2),
+            Change(T0 + 3, 2, B, 100, 0),
+            Add(T0 + 4, 6, B, 99, 1),
+        ],
+        list(ag.values()),
+    )
+    # back-of-queue: ahead 100 capped to the level (50); print 60 -> 10 excess -> fill 10
+    # proportional: cancel 50 of 100 removes half of ahead (50): ahead 50 -> capped 50 -> same
+    got = fills(ag)
+    assert got["l2_back"] == 10 and got["l2_prop"] == 10
+    ag2 = {m: hold_agent(m) for m in ("l2_back", "l2_prop")}
+    for a in ag2.values():
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 50, 1), (100, 50, 2)),
+            Add(T0 + 1, 3, B, 100, 100),  # behind us: level 200, ahead 100
+            Delete(T0 + 2, 3, B, 100, 100),  # cancels 100 of 200
+            sell_print(T0 + 3, 100, 60, passive=1),
+            Change(T0 + 3, 1, B, 100, 0),
+            Add(T0 + 4, 6, B, 99, 1),
+        ],
+        list(ag2.values()),
+    )
+    got2 = fills(ag2)
+    assert got2["l2_back"] == 0  # ahead 100, print 60
+    assert got2["l2_prop"] == 10  # ahead 100 * (1 - 100/200) = 50; print 60 -> 10 excess
+
+
+def test_pro_rata_share() -> None:
+    a = hold_agent("pro_rata")
+    place(a, B, 100, 10, active_ts=T0 + 1)
+    run([book((100, 90, 1)), sell_print(T0 + 2, 100, 50, passive=1), Add(T0 + 3, 4, B, 99, 1)], [a])
+    assert filled(a) == 50 * 10 // 100
+
+
+# ---- shared rules ---------------------------------------------------------------------------
+def test_trade_through_fills_every_model() -> None:
+    ag = all_agents()
+    for a in ag.values():
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [book((100, 5, 1), (99, 5, 2)), sell_print(T0 + 2, 99, 4, passive=2), Add(T0 + 3, 4, B, 98, 1)],
+        list(ag.values()),
+    )
+    got = fills(ag)
+    assert got["touch"] == 10
+    assert all(got[m] == 4 for m in MODELS if m != "touch"), got
+
+
+def test_passive_crossing_order_fills_only_when_we_are_strictly_better() -> None:
+    ag = all_agents()
+    off = hold_agent("l3", cross_passive=False)
+    for a in [*ag.values(), off]:
+        place(a, B, 100, 10, active_ts=T0 + 1)  # better than the real best bid 99
+    run(
+        [book((99, 5, 1), asks=((102, 5, 900),)), Add(T0 + 2, 5, S, 100, 6), Add(T0 + 3, 6, B, 98, 1)],
+        [*ag.values(), off],
+    )
+    got = fills(ag)
+    assert got["touch"] == 10 and all(got[m] == 6 for m in MODELS if m != "touch"), got
+    assert filled(off) == 0
+    joined = all_agents()
+    for a in joined.values():
+        place(a, B, 99, 10, active_ts=T0 + 1)  # joins the real best bid: someone is ahead
+    run(
+        [book((99, 5, 1), asks=((102, 5, 900),)), Add(T0 + 2, 5, S, 100, 6), Add(T0 + 3, 6, B, 98, 1)],
+        list(joined.values()),
+    )
+    assert all(v == 0 for v in fills(joined).values())
+
+
+def test_aggressive_crossing_is_capped_by_the_aggressor_size_l3_only() -> None:
+    ag = all_agents()
+    for a in ag.values():
+        place(a, B, 100, 10, active_ts=T0 + 1)  # better than the real best bid 99
+    run(
+        [
+            book((99, 3, 1), asks=((102, 5, 900),)),
+            sell_print(T0 + 2, 99, 3, passive=1, aggr=7),  # print first (as the live feed does)
+            Add(T0 + 2, 7, S, 98, 5),  # aggressive sell, size 5, limit 98
+            Change(T0 + 2, 7, S, 99, 2),
+            Delete(T0 + 2, 1, B, 99, 0),
+            Delete(T0 + 2, 7, S, 98, 2),  # IOC remainder 2
+            Add(T0 + 3, 6, B, 97, 1),
+        ],
+        list(ag.values()),
+    )
+    got = fills(ag)
+    assert got["l3"] == 5  # all of the aggressor, never more
+    assert got["l2_back"] == 3 and got["through"] == 3  # L2 sees only the print
+    assert got["touch"] == 10
+
+
+def test_aggressor_remainder_l3_only() -> None:
+    ag = all_agents()
+    for a in ag.values():
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((100, 2, 1), asks=((102, 5, 900),)),
+            sell_print(T0 + 2, 100, 2, passive=1, aggr=7),
+            Add(T0 + 2, 7, S, 100, 6),  # IOC sell at our price: eats order 1 (ahead), then...
+            Change(T0 + 2, 7, S, 100, 4),
+            Delete(T0 + 2, 1, B, 100, 0),
+            Delete(T0 + 2, 7, S, 100, 4),  # ...4 left, deleted: it would have hit us
+            Add(T0 + 3, 6, B, 99, 1),
+        ],
+        list(ag.values()),
+    )
+    got = fills(ag)
+    assert got["l3"] == 4
+    assert got["l2_back"] == 0 and got["l2_prop"] == 0 and got["through"] == 0
+
+
+def test_post_only_reject_and_latency() -> None:
+    a = hold_agent("l3", latency_us=50)
+    rej = place(a, B, 101, 1, active_ts=T0 + 10)  # would cross the ask: rejected
+    o = place(a, B, 100, 4, active_ts=T0 + 100, cancel_ts=T0 + 300)
+    eng = run(
+        [
+            book((100, 1, 1)),
+            Add(T0 + 10, 2, B, 99, 1),
+            sell_print(T0 + 50, 99, 4, passive=2),  # before activation: no fill
+            Add(T0 + 100, 3, B, 98, 1),
+            sell_print(T0 + 200, 99, 1, passive=2),  # active, cancel pending: fills 1
+            sell_print(T0 + 400, 99, 1, passive=2),  # after the cancel took effect: nothing
+            Add(T0 + 500, 4, B, 98, 1),
+        ],
+        [a],
+    )
+    assert rej.rejected and a.stats["post_only_rejects"] == 1
+    assert filled(a) == 1 and o.rem == 3 and a.stats["fills_while_cancelling"] == 1
+    assert eng.stats["trades"] == 3
