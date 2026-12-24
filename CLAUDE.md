@@ -9,7 +9,7 @@ L2 approximations, and exact P&L attribution. Paper only: no real orders, ever.
 - All checks (run before every push; the pre-push hook runs it): `make check`
 - Lint / format: `uv run ruff check . && uv run ruff format --check .` (fix: `make fmt`)
 - Types: `uv run mypy` · Tests: `uv run pytest` · Frozen predictions: `uv run python scripts/check_frozen.py`
-- Mutant sweep over the fill rules (all must be killed; it mutates a copy of HEAD, so commit first): `uv run python -B scripts/mutants.py`
+- Mutant sweep (all must be killed; it mutates a copy of HEAD, so commit first): `uv run python -B scripts/mutants.py` (one module while working on it: `... scripts/mutants.py store.py`)
 - Hooks: `uv run pre-commit install && uv run pre-commit install --hook-type pre-push`
 - Live session: `uv run market-maker live --minutes 30 --out results/local/x.jsonl`
 - Local recording (never committed): `--record scratch/raw.jsonl.zst`; replay: `uv run market-maker replay <file> --out <out>`
