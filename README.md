@@ -115,8 +115,10 @@ work; it applies the same question to a live crypto venue whose public feed is o
     feeds every model in exchange-time order, prints first inside a timestamp. Replayed
     through the fixed code, the same hours give no event out of place (0 of 3,474,193), no
     book anomaly, and 16 of 16 book checks exact; in arrival order 29,100 events are out of
-    place and the book counts 8 anomalies. Fill counts of the level models move by under 2%
-    for the touch-joining strategy and by up to 26% for the Avellaneda-Stoikov one.
+    place and the book counts 8 anomalies. Back-of-queue fills, arrival order to exchange
+    order (one run, development data): 3,515 to 3,461 on BTC/USD and 5,390 to 5,382 on
+    ETH/USD for the touch-joining strategy; 656 to 573 and 1,043 to 915 for the
+    Avellaneda-Stoikov one. Pro-rata on BTC/USD moved the other way (5,556 to 6,126).
   - *Market orders.* 36 orders were market orders (subtypes 1 and 2), each created and
     deleted inside one microsecond. A buy by value is created with size 0 at 999999999.00,
     and its prints were capped by that size of 0 when its order lines came first: no fill
