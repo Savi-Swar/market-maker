@@ -7,7 +7,19 @@ directly (no strategy) with zero latency unless a test says otherwise.
 from __future__ import annotations
 
 from market_maker.engine import Agent, PairEngine
-from market_maker.events import Add, Change, Delete, Event, Side, Snapshot, Trade
+from market_maker.events import (
+    SUB_FOK,
+    SUB_IOC,
+    SUB_MOC,
+    Add,
+    Change,
+    Delete,
+    Event,
+    Gap,
+    Side,
+    Snapshot,
+    Trade,
+)
 from market_maker.queue import MODELS
 from tests.helpers import SPEC, filled, hold_agent, place
 
@@ -357,3 +369,162 @@ def test_fills_are_marked_at_the_mid_in_force_when_the_timestamp_began() -> None
     assert filled(a) == 1
     # the real book's mid when T0+2 began: 99 + 101 = 200 (x2 units); after the delete it is 202
     assert a.ledger.spread2 == 1 * (200 - 2 * 100)
+
+
+# ---- order types: what an incoming order can do to our quote ----------------------------------
+L2_MODELS = [m for m in MODELS if m != "l3"]
+
+
+def with_variants() -> tuple[dict[str, Agent], Agent, Agent, Agent]:
+    """Every model, plus: L3 without passive crossings, L3 with queue position only, and L2
+    back-of-queue filled by prints alone."""
+    return (
+        all_agents(),
+        hold_agent("l3", cross_passive=False),
+        hold_agent("l3", order_info=False),
+        hold_agent("l2_back", cross_passive=False),
+    )
+
+
+def test_maker_or_cancel_order_resting_across_our_quote_fills_only_those_who_cannot_see_its_type() -> None:
+    """A maker-or-cancel sell at our bid, which betters the real best bid: the venue would have
+    cancelled it against our quote. In the real book it rests, and a level feed shows only a
+    new ask at our price."""
+    ag, off, qo, po = with_variants()
+    everyone = [*ag.values(), off, qo, po]
+    for a in everyone:
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((99, 5, 1), asks=((102, 5, 900),)),
+            Add(T0 + 2, 5, S, 100, 6, SUB_MOC),
+            Add(T0 + 3, 6, B, 98, 1),
+        ],
+        everyone,
+    )
+    got = fills(ag)
+    assert got["l3"] == 0 and ag["l3"].stats["crossings_refused"] == 1
+    assert got["touch"] == 10 and all(got[m] == 6 for m in L2_MODELS if m != "touch"), got
+    assert filled(qo) == 6  # exact queue position does not help: the type is what matters
+    assert filled(off) == 0
+    assert filled(po) == 0  # an L2 model that trusts only prints is right here
+
+
+def test_refused_maker_or_cancel_order_fills_nobody() -> None:
+    """A maker-or-cancel sell that would cross a real bid is refused: created and deleted whole
+    in one timestamp, no print. It took nothing, whether we are first at a better price (the
+    crossing rule) or alone at its limit behind the bid it crossed (the remainder rule)."""
+    for our_px, real_bid in ((100, 99), (99, 100)):
+        ag, off, qo, po = with_variants()
+        everyone = [*ag.values(), off, qo, po]
+        for a in everyone:
+            place(a, B, our_px, 10, active_ts=T0 + 1)
+        eng = run(
+            [
+                book((real_bid, 5, 1), asks=((102, 5, 900),)),
+                Add(T0 + 2, 5, S, 99, 6, SUB_MOC),
+                Delete(T0 + 2, 5, S, 99, 6),
+                Add(T0 + 3, 6, B, 98, 1),
+            ],
+            everyone,
+        )
+        assert all(filled(a) == 0 for a in everyone), (our_px, {a.name: filled(a) for a in everyone})
+        assert eng.stats["aggressors_refused"] == 1
+
+
+def test_aggressor_remainder_needs_an_execution() -> None:
+    """We are alone at 99 behind a real bid at 100. A sell limited at 99 leaves a remainder.
+    It reaches us only if it did trade its way down: a print, or a size below its created
+    size. One that the rebuilt book says crosses, but that is deleted whole with no print
+    (the book was stale, or the venue refused it), took nothing."""
+
+    def l3_fill(events: list[Event]) -> int:
+        a = hold_agent("l3")
+        place(a, B, 99, 10, active_ts=T0 + 1)
+        run([book((100, 5, 1), asks=((102, 5, 900),)), *events, Add(T0 + 3, 6, B, 98, 1)], [a])
+        return filled(a)
+
+    whole = [Add(T0 + 2, 5, S, 99, 6, SUB_IOC), Delete(T0 + 2, 5, S, 99, 6)]
+    assert l3_fill(whole) == 0
+    # the print is the evidence (the create already shows the size left, which then rests)
+    printed = [
+        sell_print(T0 + 2, 100, 5, passive=1, aggr=5),
+        Delete(T0 + 2, 1, B, 100, 0),
+        Add(T0 + 2, 5, S, 99, 6),
+    ]
+    assert l3_fill(printed) == 6
+    # no print seen: the shrinking size is the evidence
+    shrunk = [
+        Add(T0 + 2, 5, S, 99, 6, SUB_IOC),
+        Change(T0 + 2, 5, S, 100, 1, SUB_IOC),
+        Delete(T0 + 2, 1, B, 100, 0),
+        Delete(T0 + 2, 5, S, 99, 1),
+    ]
+    assert l3_fill(shrunk) == 1
+
+
+def test_immediate_or_cancel_probe_inside_the_spread_fills_only_with_order_information() -> None:
+    """An immediate-or-cancel sell at our bid finds no real bid and is gone in the same
+    microsecond. It would have traded with us. A level feed never shows it."""
+    ag, off, qo, po = with_variants()
+    everyone = [*ag.values(), off, qo, po]
+    for a in everyone:
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((99, 5, 1), asks=((102, 5, 900),)),
+            Add(T0 + 2, 5, S, 100, 6, SUB_IOC),
+            Delete(T0 + 2, 5, S, 100, 6),
+            Add(T0 + 3, 6, B, 98, 1),
+        ],
+        everyone,
+    )
+    got = fills(ag)
+    assert got["l3"] == 6
+    assert all(got[m] == 0 for m in L2_MODELS), got
+    assert filled(qo) == 0 and filled(off) == 0 and filled(po) == 0
+
+
+def test_fill_or_kill_order_fills_us_only_through_its_prints() -> None:
+    ag, _, qo, po = with_variants()
+    everyone = [*ag.values(), qo, po]
+    for a in everyone:
+        place(a, B, 100, 10, active_ts=T0 + 1)  # better than the real best bid 99
+    killed = [Add(T0 + 2, 5, S, 99, 60, SUB_FOK), Delete(T0 + 2, 5, S, 99, 60)]
+    run([book((99, 5, 1), asks=((102, 5, 900),)), *killed, Add(T0 + 3, 6, B, 98, 1)], everyone)
+    assert all(filled(a) == 0 for a in everyone)
+
+    ag, _, qo, po = with_variants()
+    everyone = [*ag.values(), qo, po]
+    for a in everyone:
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    done = [
+        sell_print(T0 + 2, 99, 5, passive=1, aggr=5),
+        Add(T0 + 2, 5, S, 99, 5, SUB_FOK),
+        Delete(T0 + 2, 1, B, 99, 0),
+        Delete(T0 + 2, 5, S, 99, 0),
+    ]
+    run([book((99, 5, 1), asks=((102, 5, 900),)), *done, Add(T0 + 3, 6, B, 98, 1)], everyone)
+    got = fills(ag)
+    assert got["touch"] == 10 and all(got[m] == 5 for m in MODELS if m != "touch"), got
+    assert filled(qo) == 5 and filled(po) == 5
+
+
+def test_feed_gap_withdraws_every_paper_order() -> None:
+    """After a gap the queue position is unknown: the order must not survive the resync."""
+
+    def go(gap: bool) -> tuple[Agent, PairEngine]:
+        a = hold_agent("l3")
+        place(a, B, 100, 10, active_ts=T0 + 1)
+        snap = book((100, 5, 1), (99, 5, 2))
+        events: list[Event] = [snap, Add(T0 + 2, 3, B, 98, 1)]
+        if gap:
+            events += [Gap(T0 + 3, "test"), Snapshot(T0 + 4, snap.bids, snap.asks)]
+        events += [sell_print(T0 + 5, 99, 4, passive=2), Add(T0 + 6, 4, B, 97, 1)]
+        return a, run(events, [a])
+
+    a, eng = go(gap=False)
+    assert filled(a) == 4 and eng.stats["gaps"] == 0  # the print trades through our bid
+    a, eng = go(gap=True)
+    assert filled(a) == 0 and eng.stats["gaps"] == 1
+    assert a.orders == [] and a.live == {B: None, S: None}
