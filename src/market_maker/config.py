@@ -8,9 +8,10 @@ from typing import Any
 from market_maker.bitstamp import PAIRS
 from market_maker.engine import Agent
 from market_maker.events import QTY_SCALE
-from market_maker.fairvalue import FairValue, LinearModel, LinearSpec, Microprice
+from market_maker.fairvalue import FairValue, LinearModel, LinearSpec, Microprice, SeqModel
 from market_maker.ledger import Ledger
 from market_maker.queue import MODELS
+from market_maker.seqmodel import SeqSpec
 from market_maker.strategy import AvellanedaStoikov, NaiveTouch, Strategy
 
 
@@ -39,6 +40,8 @@ class Config:
     # the L3 model only. "linear" needs a fitted model per pair (model parameters, no data).
     fair_values: tuple[str, ...] = ("micro",)
     linear_models: dict[str, str] = field(default_factory=dict)  # pair -> path of a LinearSpec
+    seq_models: dict[str, str] = field(default_factory=dict)  # pair -> path of a SeqSpec
+    seq_horizon_s: int = 10  # which of the sequence model's outputs centres the quotes
     round_s: int = 600
 
     def to_json(self) -> dict[str, Any]:
@@ -55,6 +58,9 @@ def make_fair(cfg: Config, pair: str) -> dict[str, FairValue]:
         elif name == "linear":
             if pair in cfg.linear_models:
                 out[name] = LinearModel(LinearSpec.load(cfg.linear_models[pair]))
+        elif name == "seq":
+            if pair in cfg.seq_models:
+                out[name] = SeqModel(SeqSpec.load(cfg.seq_models[pair]), cfg.seq_horizon_s * 1_000_000)
         else:
             raise ValueError(f"unknown fair value {name}")
     return out

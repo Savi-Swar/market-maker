@@ -211,6 +211,16 @@ sign-offs to Savi.
 - **Proposed:** a linear (ridge) regression and a logistic classifier as baselines, against one
   small sequence model: a DeepLOB-style CNN + LSTM on the last 100 book states, or a small
   transformer. Both sized to train on a laptop or a free runner (no GPU spend).
+- **Built 2026-12-24 (`seqmodel.py`), each default proposed:** a 1-D convolution (16
+  channels, 5 taps) over the last 50 samples (10 s at 200 ms) of the D-18 features, then a
+  GRU (32 units) and a linear head with one output per horizon; about 6,600 weights. Squared
+  error on labels scaled by their training standard deviation; Adam, 8 epochs at most; the
+  last 20% of the development window, after a purge gap, picks the epoch to keep. Training
+  uses PyTorch on a CPU; a session runs the trained model through a numpy forward pass that
+  is tested against PyTorch, so runners need no PyTorch. The input is the hand features, not
+  raw book levels (the DeepLOB input stays the alternative in D-18).
+- **Alternatives:** raw top-10 levels as input; a small transformer in place of the GRU; a
+  longer window; Huber loss for the heavy-tailed labels; classification with a dead band.
 - Savi: ______
 
 ### D-20 Data split and leakage rules (M)
@@ -237,7 +247,8 @@ sign-offs to Savi.
   Avellaneda-Stoikov control under the L3 model at the default latency, with its reservation
   price centred on mid + offset. Agents: `as/l3` (mid), `as:micro/l3` (microprice of the best
   quotes; runs in every session from the start, it needs no training) and `as:linear/l3` (the
-  ridge forecast of the 10 s mid move; runs only for a pair with a fitted model). The forecast
+  ridge forecast of the 10 s mid move; runs only for a pair with a fitted model) and
+  `as:seq/l3` (the sequence model's 10 s output, same rule). The forecast
   is clipped to +-5 bps and counts as 0 when its newest feature sample is more than 1 s old.
   Markouts and the attribution stay against the mid for every agent, so the three are
   compared on one scale.

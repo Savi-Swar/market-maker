@@ -25,6 +25,7 @@ FE = "src/market_maker/features.py"
 ST = "src/market_maker/strategy.py"
 ML = "src/market_maker/ml.py"
 SC = "src/market_maker/score.py"
+SQ = "src/market_maker/seqmodel.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
     (
@@ -222,8 +223,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "forecast not clipped",
         FV,
-        "self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
-        "self._pred = raw",
+        "raw = self.spec.predict(lat[1])\n            self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
+        "raw = self.spec.predict(lat[1])\n            self._pred = raw",
+    ),
+    (
+        "sequence forecast not clipped",
+        FV,
+        "[0, self.col])\n            self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
+        "[0, self.col])\n            self._pred = raw",
     ),
     ("forecast skips standardizing", FV, "w * (v - m) / s for w, v, m, s", "w * v for w, v, m, s"),
     (
@@ -232,7 +239,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        self._live = False\n        self.latest = None",
         "        self._live = False",
     ),
-    ("feature name check dropped", FV, "if tuple(feature_names(cfg)) != spec.names:", "if False:"),
+    (
+        "feature name check dropped",
+        FV,
+        "cfg = spec.feature_config()\n        if tuple(feature_names(cfg)) != spec.names:",
+        "cfg = spec.feature_config()\n        if False:",
+    ),
+    (
+        "sequence feature name check dropped",
+        FV,
+        "cfg = feature_config(spec.features)\n        if tuple(feature_names(cfg)) != spec.names:",
+        "cfg = feature_config(spec.features)\n        if False:",
+    ),
     (
         "fit reads rows after the cut",
         ML,
@@ -263,6 +281,72 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         SC,
         'return f"{strat.split(\':\', 1)[0]}/{model}" if ":" in strat else None',
         'return name if ":" in strat else None',
+    ),
+    # ---- phase 2: sequence model ----
+    (
+        "window crosses a segment change",
+        SQ,
+        "step_ok = (np.diff(ts) == sample_us) & (np.diff(seg) == 0)",
+        "step_ok = np.diff(ts) == sample_us",
+    ),
+    (
+        "window crosses a missing sample",
+        SQ,
+        "step_ok = (np.diff(ts) == sample_us) & (np.diff(seg) == 0)",
+        "step_ok = np.diff(seg) == 0",
+    ),
+    (
+        "window one sample short",
+        SQ,
+        "return np.flatnonzero(run >= window - 1)",
+        "return np.flatnonzero(run >= window - 2)",
+    ),
+    (
+        "window gathered newest first",
+        SQ,
+        "np.arange(-window + 1, 1)[None, :]",
+        "np.arange(0, -window, -1)[None, :]",
+    ),
+    ("GRU update gate swapped", SQ, "h = (1.0 - u) * n + u * h", "h = u * n + (1.0 - u) * h"),
+    (
+        "GRU reset gate dropped",
+        SQ,
+        "n = np.tanh(gi[:, 2 * hid :] + r * gh[:, 2 * hid :])",
+        "n = np.tanh(gi[:, 2 * hid :] + gh[:, 2 * hid :])",
+    ),
+    ("output not rescaled to bps", SQ, '* a["y_scale"], dtype=np.float64)', ", dtype=np.float64)"),
+    ("training windows past the cut", SQ, "    ends = ends[ts[ends] < until_ts]\n", ""),
+    (
+        "scaler fitted on rows past the cut",
+        SQ,
+        "    dev = ts < until_ts\n",
+        "    dev = ts < until_ts + 10**18\n",
+    ),
+    (
+        "validation window not purged",
+        SQ,
+        "fit_ends = ends[ts[ends] < val_start - gap_us]",
+        "fit_ends = ends[ts[ends] < until_ts]",
+    ),
+    ("evaluation accepts a model trained past the split", SQ, "    if until > split_ts:", "    if False:"),
+    (
+        "online window stitches over a hole",
+        FV,
+        "if last - first != (self.spec.window - 1) * self.sample_us:",
+        "if False:",
+    ),
+    (
+        "online window not cleared on a gap",
+        FE,
+        "        if self.history is not None:\n            self.history.clear()",
+        "        if self.history is not None:\n            pass",
+    ),
+    ("sequence model without a model file", C, "if pair in cfg.seq_models:", "if cfg.seq_models:"),
+    (
+        "sequence model reads the wrong output",
+        FV,
+        "self.col = spec.horizons_us.index(horizon_us)",
+        "self.col = 0 * spec.horizons_us.index(horizon_us)",
     ),
 ]
 

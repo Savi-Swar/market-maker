@@ -73,9 +73,14 @@ the weeks. Feature and model choices are Savi's (DECISIONS.md D-17 to D-21). Bui
 the causal feature and label builder (`features.py`, tested for causality by rewriting the
 future), the ridge and logistic baselines on a purged time split (`ml.py`), and the plug-in
 (`fairvalue.py`): the Avellaneda-Stoikov control centred on the mid, on the microprice
-(`as:micro/l3`, in every session) or on a fitted linear forecast (`as:linear/l3`, once a
-model exists). The online forecast is computed by the same feature code that made the
-training rows, and a test checks the two give identical features and forecasts. No model has
+(`as:micro/l3`, in every session), on a fitted linear forecast (`as:linear/l3`) or on the
+sequence model's forecast (`as:seq/l3`), the last two once a model file exists. The sequence
+model (`seqmodel.py`) is a small convolution + GRU over the last 10 s of feature samples,
+trained with PyTorch and run in sessions by a numpy forward pass that a test holds equal to
+PyTorch's. On synthetic rows whose label depends only on features 3 and 6 samples back it
+reaches R² above 0.6 where a ridge on the current row stays at 0; that shows the code can
+learn a sequence, and says nothing about the market. The online forecasts are computed by the same feature code that made the
+training rows, and tests check the two give identical features, windows and forecasts. No model has
 been trained on real data yet. Raw data for it is recorded on one laptop only (never
 published, see D-2) in a compact container, `compact.py`: about 8 bytes per order message
 against about 500 as JSON, with every message checked to decode back to the original before
