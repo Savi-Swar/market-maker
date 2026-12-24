@@ -1,0 +1,41 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-added-large-files
+        args: ["--maxkb=1000"]
+      - id: detect-private-key
+  - repo: local
+    hooks:
+      - id: no-raw-data
+        name: no raw market data in git
+        entry: "raw market data must not be committed (.zst / recordings)"
+        language: fail
+        files: '(\.zst$|^data/|recording)'
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format --check
+        entry: uv run ruff format --check
+        language: system
+        types: [python]
+      - id: frozen
+        name: pushed predictions stay byte prefixes
+        entry: uv run python scripts/check_frozen.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: full-checks
+        name: full local check set (lint, mypy, tests, frozen)
+        entry: make check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

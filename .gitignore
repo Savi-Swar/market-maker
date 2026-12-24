@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Raw market data and local outputs: never committed (results/ holds aggregate JSON only)
+data/
+logs/
+*.zst
+*.jsonl.gz
+raw*.jsonl
+scratch/
+
+# Secrets
+.env*
+*.pem
+*.key
+secrets*
+
+# Tooling
+.claude/worktrees/
+.DS_Store

@@ -1,0 +1,47 @@
+[project]
+name = "market-maker"
+version = "0.1.0"
+description = "Paper market maker on a public order-level crypto feed: exact queue simulation and P&L attribution"
+readme = "README.md"
+authors = [
+    { name = "Savi-Swar", email = "saviswarup@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0",
+    "websockets>=17.4",
+    "zstandard>=0.26.0",
+]
+
+[project.scripts]
+market-maker = "market_maker:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+files = ["src", "scripts"]
