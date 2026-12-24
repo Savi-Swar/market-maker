@@ -129,6 +129,33 @@ def test_killed_session_uses_its_last_round_and_skips_a_torn_line(tmp_path: Path
     assert load_session(empty) is None
 
 
+def test_nothing_after_a_bad_line_is_read(tmp_path: Path) -> None:
+    """A torn line in the middle means the file was not written in one piece: what follows
+    it, a final line included, does not make the session complete."""
+    whole = write_session(tmp_path / "w.jsonl", {"naive/l3": agent(100, 1)}, wall_s=3600)
+    lines = whole.read_text().splitlines()
+    assert [json.loads(x)["kind"] for x in lines] == ["header", "round", "final", "end"]
+    p = tmp_path / "t.jsonl"
+    p.write_text("\n".join([lines[0], lines[1], '{"kind": "round", "rou', *lines[2:]]) + "\n")
+    s = load_session(p)
+    assert s is not None and not s.complete and s.end_reason is None
+    assert s.hours == 0.5  # the round before the bad line, not the final line after it
+    ok = load_session(whole)
+    assert ok is not None and ok.complete and ok.hours == 1.0
+
+
+def test_a_line_ends_at_a_newline_only(tmp_path: Path) -> None:
+    """JSON may carry U+2028 inside a string. Python's ``splitlines`` would cut the line
+    there and the file would read as torn at its header."""
+    p = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1)})
+    text = p.read_text()
+    assert text.count('{"kind": "header", ') == 1
+    p.write_text(text.replace('{"kind": "header", ', '{"kind": "header", "host": "a\u2028b", '))
+    assert "\u2028" in p.read_text()
+    s = load_session(p)
+    assert s is not None and s.complete and s.header["host"] == "a\u2028b"
+
+
 def test_select_by_commit_window_and_length(tmp_path: Path) -> None:
     mk = lambda n, **kw: load_session(write_session(tmp_path / n, {"naive/l3": agent(1, 0)}, **kw))  # noqa: E731
     ss = [
@@ -353,6 +380,9 @@ CLAIM = {"pair": "btcusd", "agent": "naive/l3", "metric": "pnl_prefee_bps"}
         ([], "no claims"),
         ([{**CLAIM, "hi": 1}], "without an id"),
         ([{"id": "", **CLAIM, "hi": 1}], "without an id"),
+        ([{"id": "a", **CLAIM, "pair": "", "hi": 1}], "missing"),
+        ([{"id": "a", **CLAIM, "agent": "", "hi": 1}], "missing"),
+        ([{"id": "a", **CLAIM, "metric": "", "hi": 1}], "missing"),
         ([{"id": "a", **CLAIM, "hi": 1}, {"id": "a", **CLAIM, "lo": 0}], "used twice"),
         ([{"id": "a", **CLAIM}], "no bound"),
         ([{"id": "a", **CLAIM, "lo": None, "hi": None}], "no bound"),

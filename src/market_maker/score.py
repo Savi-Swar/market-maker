@@ -80,7 +80,7 @@ def load_session(path: str | Path) -> Session | None:
         try:
             obj = json.loads(line)
         except json.JSONDecodeError:
-            break  # a torn last line from a killed job
+            break  # a torn line (a killed job's last): nothing after it is read
         if not isinstance(obj, dict):
             raise ValueError(f"{path}: a line that is not a JSON object")
         kind = obj.get("kind")

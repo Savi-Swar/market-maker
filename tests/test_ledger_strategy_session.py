@@ -493,6 +493,21 @@ def test_a_refused_record_that_is_not_a_pair_message_is_raised() -> None:
         s.feed_record({"r": 2, "c": "zzz", "m": "{}"})
 
 
+def test_session_reports_order_messages_the_chain_could_not_check() -> None:
+    recs = to_records(run_flow(make_flow(11, n=300), snap_after=30))  # synthetic messages carry no ids
+    n = sum(
+        1
+        for r in recs
+        if r["c"] == "ws" and str(json.loads(str(r["m"])).get("event", "")).startswith("order_")
+    )
+    _, final = _replay_records(recs)
+    assert n > 100 and final["feed"]["pairs"]["btcusd"]["chain"] == {
+        "checked": 0,
+        "breaks": 0,
+        "unchecked": n,
+    }
+
+
 def test_delay_is_measured_at_arrival_not_at_release() -> None:
     """Every synthetic message arrives 50 ms after its exchange time. The 500 ms hold must not
     show in the delay histogram: it is the same with and without the hold."""

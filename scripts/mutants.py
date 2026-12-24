@@ -880,6 +880,32 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ("coverage: a session is cut at the window's end", SC, "min(b, until_unix)", "b"),
     ("coverage: a session is cut at the window's start", SC, "max(a, since_unix)", "a"),
     ("coverage: an empty window has none", SC, "if span_s <= 0:", "if span_s < 0:"),
+    # ---- Verifier 2's survivors at 4b5c898 (2026-12-24) ----
+    (
+        "session writes the chain's unchecked count",
+        SE,
+        '"unchecked": self.chain.unchecked[orders_channel(p)],',
+        '"unchecked": 0,',
+    ),
+    (
+        "live: the client's stats carry the unchecked count",
+        LV,
+        'stats["chain_unchecked"] = sum(chain.unchecked.values())',
+        'stats["chain_unchecked"] = 0',
+    ),
+    (
+        "scorer: nothing after a bad line is read",
+        SC,
+        "break  # a torn line (a killed job's last): nothing after it is read",
+        "continue",
+    ),
+    ("scorer: a line ends at a newline only", SC, '.split("\\n")', ".splitlines()"),
+    (
+        "bands: an empty field is a missing field",
+        SC,
+        "if not isinstance(c.get(k), str) or not c[k]]",
+        "if not isinstance(c.get(k), str)]",
+    ),
 ]
 
 

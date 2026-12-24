@@ -340,5 +340,15 @@ def test_a_rest_body_that_is_not_a_book_is_fetched_again_and_never_recorded(
     assert live.REST_RETRY_S == 0.0  # patched here; the default is checked below
 
 
+def test_client_stats_count_order_messages_the_chain_could_not_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_id = json.dumps({**json.loads(order("x", None)), "event_id": None})
+    ws = FakeWS([ack("live_orders_btcusd"), ack("live_trades_btcusd"), order("e1", None), no_id, no_id])
+    records, stats, _ = run(monkeypatch, [ws], ["btcusd"])
+    assert stats["chain_unchecked"] == 2 and stats["chain_breaks"] == 0
+    assert not [r for r in records if r["c"] == "gap" and r["m"] == "chain_break"]
+
+
 def test_rest_retry_wait_default() -> None:
     assert live.REST_RETRY_S == 2.0
