@@ -132,6 +132,31 @@ def block_bootstrap(
 LAMBDAS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0)
 
 
+def fit_linear(x: F, y: F, ts: NDArray[np.int64], until_ts: int, gap_us: int) -> dict[str, Any]:
+    """Ridge on the rows before ``until_ts`` only (the development window), penalty chosen by
+    walk-forward inside them. Returns plain lists, ready for ``fairvalue.LinearSpec``."""
+    tr = ts < until_ts
+    if int(tr.sum()) < 10 * x.shape[1]:
+        raise ValueError(f"only {int(tr.sum())} training rows before the cut")
+    lam = choose_lambda(x[tr], y[tr], ts[tr], gap_us)
+    st = Standardizer.fit(x[tr])
+    w, b = ridge_fit(st(x[tr]), y[tr], lam)
+    return {
+        "mean": [float(v) for v in st.mean],
+        "scale": [float(v) for v in st.scale],
+        "weights": [float(v) for v in w],
+        "intercept": float(b),
+        "trained": {
+            "rows": int(tr.sum()),
+            "first_ts": int(ts[tr].min()),
+            "last_ts": int(ts[tr].max()),
+            "until_ts": int(until_ts),
+            "lambda": float(lam),
+            "train_r2": r2_vs_zero(y[tr], st(x[tr]) @ w + b),
+        },
+    }
+
+
 def choose_lambda(x: F, y: F, ts: NDArray[np.int64], gap_us: int, folds: int = 4) -> float:
     """Ridge penalty with the best mean walk-forward R² inside the training rows."""
     best, best_r2 = LAMBDAS[0], -np.inf

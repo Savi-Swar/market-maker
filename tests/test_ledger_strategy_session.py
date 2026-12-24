@@ -151,7 +151,7 @@ def test_session_output_structure(
     pairs = final["pairs"]
     assert isinstance(pairs, dict)
     agents = pairs["btcusd"]["agents"]
-    assert len(agents) == 2 * (6 + 3 + 2)  # strategies x (models + 3 variants + 2 latencies)
+    assert len(agents) == 2 * (6 + 3 + 2) + 1  # strategies x (models + 3 variants + 2 latencies) + as:micro
     assert all(a["identity_ok"] for a in agents.values())
     assert any(a["fills"] > 0 for a in agents.values())
     feed = final["feed"]

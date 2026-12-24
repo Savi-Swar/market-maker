@@ -110,6 +110,8 @@ class FeatureBuilder:
         self._last_mid2: int | None = None
         self._last_change_ts = 0
         self._out: list[Row] = []
+        # the newest sample (time, features): what an online model may use (fairvalue.py)
+        self.latest: tuple[int, list[float]] | None = None
 
     # ---- input ---------------------------------------------------------------------------
     def push(self, ev: Event) -> list[Row]:
@@ -169,6 +171,7 @@ class FeatureBuilder:
         self._flow = [0.0] * len(_FLOW)
         self.book = Book()
         self._live = False
+        self.latest = None
         self.seg += 1
 
     def _top(self) -> tuple[int, int, int, int] | None:
@@ -224,6 +227,7 @@ class FeatureBuilder:
                 self.stats["skipped"] += 1
                 continue
             x = self._features(t, mid2)
+            self.latest = (t, x)
             row = Row(t, self.seg, x, [math.nan] * len(self.cfg.horizons_us))
             pend = _Pending(row, mid2, [t + h for h in self.cfg.horizons_us])
             for q in self._queues:

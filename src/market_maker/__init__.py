@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import sys
@@ -121,7 +122,14 @@ def cmd_features(args: argparse.Namespace) -> int:
         x, y, ts, seg = to_arrays(rows[p])
         out = Path(args.out_dir) / f"{p}.npz"
         np.savez_compressed(
-            out, x=x, y=y, ts=ts, seg=seg, x_names=feature_names(cfg), y_names=label_names(cfg)
+            out,
+            x=x,
+            y=y,
+            ts=ts,
+            seg=seg,
+            x_names=feature_names(cfg),
+            y_names=label_names(cfg),
+            cfg=json.dumps(dataclasses.asdict(cfg)),
         )
         print(f"{p}: {len(ts)} rows, {x.shape[1]} features, stats {builders[p].stats} -> {out.name}")
     return 0
@@ -140,6 +148,33 @@ def cmd_baseline(args: argparse.Namespace) -> int:
         d["x"], d["y"], ts, split, gap, [str(n) for n in d["y_names"]], int(args.block_s * 1e6), args.reps
     )
     print(json.dumps(out, indent=1))
+    return 0
+
+
+def cmd_fit_linear(args: argparse.Namespace) -> int:
+    """Fit the linear fair-value model on the development window and save its parameters."""
+    import numpy as np
+
+    from market_maker.fairvalue import LinearSpec
+    from market_maker.ml import fit_linear
+
+    d = np.load(args.path)
+    cfg = json.loads(str(d["cfg"]))
+    horizon_us = int(args.horizon_s * 1e6)
+    j = [int(h) for h in cfg["horizons_us"]].index(horizon_us)
+    fit = fit_linear(d["x"], d["y"][:, j], d["ts"], int(args.until_unix * 1e6), int(args.gap_s * 1e6))
+    spec = LinearSpec(
+        tuple(str(n) for n in d["x_names"]),
+        tuple(fit["mean"]),
+        tuple(fit["scale"]),
+        tuple(fit["weights"]),
+        fit["intercept"],
+        horizon_us,
+        cfg,
+        fit["trained"],
+    )
+    spec.save(args.out)
+    print(json.dumps({"out": args.out, "horizon_s": args.horizon_s, **fit["trained"]}, indent=1))
     return 0
 
 
@@ -243,6 +278,13 @@ def main(argv: list[str] | None = None) -> int:
     bl.add_argument("--block-s", type=float, default=3600.0)
     bl.add_argument("--reps", type=int, default=1000)
     bl.set_defaults(fn=cmd_baseline)
+    fl = sub.add_parser("fit-linear", help="phase 2: fit the linear fair value on the development window")
+    fl.add_argument("path", help=".npz from `features`")
+    fl.add_argument("--out", required=True, help="model parameters (JSON; no market data)")
+    fl.add_argument("--until-unix", type=float, required=True, help="train on rows before this time only")
+    fl.add_argument("--horizon-s", type=float, default=10.0)
+    fl.add_argument("--gap-s", type=float, default=120.0)
+    fl.set_defaults(fn=cmd_fit_linear)
     rc = sub.add_parser("record", help="phase 2: record raw lines into the local store (guarded)")
     rc.add_argument("--dir", default="~/Projects/.mm-data", help="outside every git repository")
     rc.add_argument("--days", type=float, default=35.0)

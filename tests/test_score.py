@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from market_maker import main
-from market_maker.score import bootstrap_agent, load_session, resamples, score, select
+from market_maker.score import base_agent, bootstrap_agent, grade, load_session, resamples, score, select
 
 
 def agent(
@@ -179,3 +179,70 @@ def test_grade_bands_pass_fail_and_no_data(tmp_path: Path) -> None:
     got = {r["id"]: r["result"] for r in g["claims"]}
     assert got == {"c1": "pass", "c2": "fail", "c3": "pass", "c4": "no_data", "c5": "pass", "c6": "pass"}
     assert (g["passed"], g["failed"], g["no_data"], g["total"]) == (4, 1, 1, 6)
+
+
+def test_fair_value_agent_is_compared_with_its_plain_mid_twin(tmp_path: Path) -> None:
+    assert base_agent("as:micro/l3") == "as/l3" and base_agent("as:linear/l2_back") == "as/l2_back"
+    assert base_agent("as/l3") is None and base_agent("naive/l3:queue-only") is None
+    # session 1: twin 10 fills, -5 USD adverse on 1000; micro 8 fills, -2 USD on 800
+    # session 2: twin 30 fills, -15 USD on 3000; micro 12 fills, -4 USD on 1200
+    # session 3 ran the twin only (before the fair value existed): not part of the comparison
+    files = [
+        write_session(
+            tmp_path / "a.jsonl",
+            {"as/l3": agent(1000, 1, 10, adv60=-5), "as:micro/l3": agent(800, 2, 8, adv60=-2)},
+        ),
+        write_session(
+            tmp_path / "b.jsonl",
+            {"as/l3": agent(3000, -3, 30, adv60=-15), "as:micro/l3": agent(1200, 2, 12, adv60=-4)},
+            started=2000,
+        ),
+        write_session(tmp_path / "c.jsonl", {"as/l3": agent(9000, 900, 90, adv60=-900)}, started=3000),
+    ]
+    sessions = [s for s in map(load_session, files) if s is not None]
+    out = score(sessions, reps=400)
+    po = out["pairs"]["btcusd"]
+    assert "vs_base" not in po["as/l3"]
+    vb = po["as:micro/l3"]["vs_base"]
+    assert vb["base"] == "as/l3" and vb["sessions"] == 2
+    # per fill: micro -6/20 = -0.30, twin -20/40 = -0.50 -> +0.20 USD per fill less lost
+    assert abs(vb["adverse_60s_usd_per_fill_delta"] - 0.20) < 1e-12
+    # bps: micro -6/2000 = -30 bps, twin -20/4000 = -50 bps -> +20
+    assert abs(vb["adverse_60s_bps_delta"] - 20.0) < 1e-9
+    # pnl: micro 4/2000 = 20 bps, twin -2/4000 = -5 bps -> +25
+    assert abs(vb["pnl_prefee_bps_delta"] - 25.0) < 1e-9
+    assert abs(vb["fill_ratio"] - 0.5) < 1e-12
+    lo, hi = vb["ci95"]["adverse_60s_usd_per_fill_delta"]
+    assert lo is not None and hi is not None and lo <= 0.20 <= hi
+    bands = {
+        "version": 1,
+        "claims": [
+            {
+                "id": "f1",
+                "pair": "btcusd",
+                "agent": "as:micro/l3",
+                "vs_base": True,
+                "metric": "adverse_60s_usd_per_fill_delta",
+                "lo": 0.1,
+                "hi": 0.3,
+            },
+            {
+                "id": "f2",
+                "pair": "btcusd",
+                "agent": "as:micro/l3",
+                "vs_base": True,
+                "metric": "adverse_60s_usd_per_fill_delta",
+                "hi": 0.0,
+            },
+            {
+                "id": "f3",
+                "pair": "btcusd",
+                "agent": "as:linear/l3",
+                "vs_base": True,
+                "metric": "adverse_60s_usd_per_fill_delta",
+                "lo": 0.0,
+            },
+        ],
+    }
+    got = {r["id"]: r["result"] for r in grade(out, bands)["claims"]}
+    assert got == {"f1": "pass", "f2": "fail", "f3": "no_data"}

@@ -21,11 +21,13 @@ model, so attribution differences come from the fills alone.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from market_maker.book import Book
 from market_maker.events import Add, Change, Delete, Event, Gap, Side, Snapshot, Trade
+from market_maker.fairvalue import FairValue
 from market_maker.ledger import Fill, Ledger
 from market_maker.queue import (
     FillModel,
@@ -106,8 +108,15 @@ class _Aggr:
 
 
 class PairEngine:
-    def __init__(self, pair: str, price_decimals: int, agents: list[Agent]) -> None:
+    def __init__(
+        self,
+        pair: str,
+        price_decimals: int,
+        agents: list[Agent],
+        fair: Sequence[FairValue] = (),
+    ) -> None:
         self.pair = pair
+        self.fair = list(fair)  # shared fair-value sources: each sees every event once
         self.price_decimals = price_decimals
         self.book = Book()
         self.view = L2View(self.book)
@@ -212,6 +221,8 @@ class PairEngine:
 
     # ---------------------------------------------------------------------------------------
     def on_event(self, ev: Event) -> None:
+        for f in self.fair:
+            f.on_event(ev)
         if isinstance(ev, Gap):
             self.stats["gaps"] += 1
             self.synced = False
@@ -368,6 +379,8 @@ class PairEngine:
             "book_counts": dict(self.book.counts),
             "agents": {},
         }
+        if self.fair:
+            out["fair_values"] = {f.name: f.report() for f in self.fair}
         for a in self.agents:
             snap: dict[str, Any] = {} if mid2 is None else a.ledger.snapshot(self.ts, mid2, final=final)
             snap["strategy"] = a.strategy.name

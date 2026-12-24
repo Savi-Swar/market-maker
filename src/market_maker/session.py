@@ -20,7 +20,7 @@ from typing import IO, Any
 
 from market_maker.bitstamp import PAIRS, ChainCheck, PairSpec, orders_channel, parse_record, parse_snapshot
 from market_maker.book import Book
-from market_maker.config import Config, make_agents
+from market_maker.config import Config, make_agents, make_fair
 from market_maker.engine import PairEngine
 from market_maker.events import Add, Change, Delete, Gap, Side, Snapshot, Trade
 from market_maker.stream import Sequencer
@@ -122,9 +122,12 @@ class Session:
     ) -> None:
         self.cfg = cfg
         self.specs = specs or {p: PAIRS[p] for p in cfg.pairs}
-        self.engines = {
-            p: PairEngine(p, self.specs[p].price_decimals, make_agents(cfg, p)) for p in cfg.pairs
-        }
+        self.engines = {}
+        for p in cfg.pairs:
+            fair = make_fair(cfg, p)
+            self.engines[p] = PairEngine(
+                p, self.specs[p].price_decimals, make_agents(cfg, p, fair), list(fair.values())
+            )
         self.seqs = {p: Sequencer() for p in cfg.pairs}
         self.lagged = {p: LaggedBook() for p in cfg.pairs}
         self.checks: dict[str, list[dict[str, float]]] = {p: [] for p in cfg.pairs}

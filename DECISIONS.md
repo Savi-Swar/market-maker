@@ -233,4 +233,19 @@ sign-offs to Savi.
   fair value and once with the plain mid (and once with the microprice). The primary measure is
   the adverse-selection component (60 s markout) in USD per fill, with a session bootstrap
   interval; secondary: out-of-sample R² or accuracy per horizon, and weekly decay.
+- **Built 2026-12-24 (`fairvalue.py`), each default proposed:** the strategy is the
+  Avellaneda-Stoikov control under the L3 model at the default latency, with its reservation
+  price centred on mid + offset. Agents: `as/l3` (mid), `as:micro/l3` (microprice of the best
+  quotes; runs in every session from the start, it needs no training) and `as:linear/l3` (the
+  ridge forecast of the 10 s mid move; runs only for a pair with a fitted model). The forecast
+  is clipped to +-5 bps and counts as 0 when its newest feature sample is more than 1 s old.
+  Markouts and the attribution stay against the mid for every agent, so the three are
+  compared on one scale.
+- **The fitted model is a file of parameters** (feature means, scales, weights, intercept and
+  the training window), fitted on the development window only (`market-maker fit-linear
+  --until-unix`). It holds no market data, so it can be committed for the sessions to load;
+  it is committed before the phase 2 prediction is frozen and not changed after.
+- **Alternatives:** the 1 s or 60 s horizon; the sequence model's forecast in place of the
+  ridge one (D-19); skew the spread instead of the centre; pull the quote on the side the
+  forecast is against.
 - Savi: ______

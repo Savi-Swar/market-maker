@@ -242,6 +242,60 @@ CI_KEYS = ("pnl_prefee_bps", "spread_bps", "adverse_60s_bps", "inventory_bps", "
 GAP_KEYS = ("fill_ratio", "pnl_gap_bps")
 
 
+def base_agent(name: str) -> str | None:
+    """``as:micro/l3`` -> ``as/l3``: the same strategy and fill model on the plain mid.
+    None for an agent that has no fair-value variant in its strategy part."""
+    strat, _, model = name.partition("/")
+    return f"{strat.split(':', 1)[0]}/{model}" if ":" in strat else None
+
+
+BASE_KEYS = ("adverse_60s_usd_per_fill_delta", "adverse_60s_bps_delta", "pnl_prefee_bps_delta", "fill_ratio")
+
+
+def _base_stats(tot: Sequence[float]) -> dict[str, float | None]:
+    n, f, adv, pnl, bn, bf, badv, bpnl = tot
+    ok = n > 0 and bn > 0 and f > 0 and bf > 0
+    return {
+        # adverse selection is a P&L component (negative = loss), so a positive delta means
+        # the fair value lost less to it than the plain mid did
+        "adverse_60s_usd_per_fill_delta": adv / f - badv / bf if ok else None,
+        "adverse_60s_bps_delta": 1e4 * (adv / n - badv / bn) if ok else None,
+        "pnl_prefee_bps_delta": 1e4 * (pnl / n - bpnl / bn) if ok else None,
+        "fill_ratio": n / bn if bn > 0 else None,
+    }
+
+
+def base_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[list[int]]) -> dict[str, Any]:
+    """``name`` against its plain-mid twin, over the sessions that ran both, with session
+    bootstrap intervals (a session without both contributes nothing to a replicate)."""
+    base = base_agent(name)
+    assert base is not None
+    rows: list[tuple[float, ...]] = []
+    for s in sessions:
+        ag = s.agents.get(pair, {})
+        a, b = ag.get(name), ag.get(base)
+        if a is None or b is None:
+            rows.append((0.0,) * 8)
+            continue
+        rows.append(
+            tuple(
+                float(v)
+                for x in (a, b)
+                for v in (x["notional_usd"], x["fills"], x["adverse_usd"]["60"], x["pnl_prefee_usd"])
+            )
+        )
+    out: dict[str, Any] = {"base": base, "sessions": sum(1 for r in rows if r[0] > 0 or r[4] > 0)}
+    out.update(_base_stats([sum(r[j] for r in rows) for j in range(8)]))
+    vals: dict[str, list[float]] = {k: [] for k in BASE_KEYS}
+    for sample in idx:
+        st = _base_stats([sum(rows[i][j] for i in sample) for j in range(8)])
+        for k, v in st.items():
+            if v is not None:
+                vals[k].append(v)
+    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in BASE_KEYS}
+    return out
+
+
 def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     pairs = sorted({p for s in sessions for p in s.final.get("feed", {}).get("pairs", {})})
@@ -307,6 +361,8 @@ def score(sessions: Sequence[Session], reps: int = 2000) -> dict[str, Any]:
             m["ci95"] = {k: ci[k] for k in CI_KEYS}
             if not name.endswith(f"/{L3}"):
                 m["vs_l3"] = {**gap_metrics(sessions, pair, name), "ci95": {k: ci[k] for k in GAP_KEYS}}
+            if base_agent(name) in names:
+                m["vs_base"] = base_metrics(sessions, pair, name, idx)
             po[name] = m
         out["pairs"][pair] = po
     return out
@@ -323,11 +379,14 @@ def load_all(paths: Iterable[str | Path]) -> list[Session]:
 
 # ---- grading against frozen bands ------------------------------------------------------------
 def _lookup(out: dict[str, Any], claim: dict[str, Any]) -> float | None:
-    """Value a claim refers to: ``pairs.<pair>.<agent>.<metric>`` or ``...vs_l3.<metric>``."""
+    """Value a claim refers to: ``pairs.<pair>.<agent>.<metric>``, ``...vs_l3.<metric>`` or
+    ``...vs_base.<metric>`` (a fair-value agent against its plain-mid twin)."""
     a = out.get("pairs", {}).get(claim["pair"], {}).get(claim["agent"])
     if a is None:
         return None
-    node: Any = a.get("vs_l3", {}) if claim.get("vs_l3") else a
+    node: Any = (
+        a.get("vs_l3", {}) if claim.get("vs_l3") else a.get("vs_base", {}) if claim.get("vs_base") else a
+    )
     v = node.get(claim["metric"])
     return None if v is None else float(v)
 
@@ -336,7 +395,7 @@ def grade(out: dict[str, Any], bands: dict[str, Any]) -> dict[str, Any]:
     """Grade a ``score`` output against a bands file.
 
     Bands file: ``{"version": ..., "claims": [...]}``; each claim has an ``id`` and either
-    ``pair``, ``agent``, ``metric`` (optionally ``vs_l3: true``) with ``lo`` and/or ``hi``
+    ``pair``, ``agent``, ``metric`` (optionally ``vs_l3: true`` or ``vs_base: true``) with ``lo`` and/or ``hi``
     (inclusive), or ``kind: "identity"`` (every agent's identity holds), or
     ``kind: "feed"`` with ``pair``, ``metric`` and bounds on the feed-health value. A claim
     whose value is missing is graded ``no_data``, never pass.

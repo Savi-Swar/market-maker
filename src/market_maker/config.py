@@ -8,6 +8,7 @@ from typing import Any
 from market_maker.bitstamp import PAIRS
 from market_maker.engine import Agent
 from market_maker.events import QTY_SCALE
+from market_maker.fairvalue import FairValue, LinearModel, LinearSpec, Microprice
 from market_maker.ledger import Ledger
 from market_maker.queue import MODELS
 from market_maker.strategy import AvellanedaStoikov, NaiveTouch, Strategy
@@ -34,13 +35,32 @@ class Config:
     as_k: float = 1.5
     as_tau_s: float = 60.0
     as_requote_bps: float = 0.25
+    # Phase 2 (D-21): Avellaneda-Stoikov centred on a fair value other than the mid, under
+    # the L3 model only. "linear" needs a fitted model per pair (model parameters, no data).
+    fair_values: tuple[str, ...] = ("micro",)
+    linear_models: dict[str, str] = field(default_factory=dict)  # pair -> path of a LinearSpec
     round_s: int = 600
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
 
 
-def make_strategy(cfg: Config, name: str, pair: str) -> Strategy:
+def make_fair(cfg: Config, pair: str) -> dict[str, FairValue]:
+    """The pair's shared fair-value sources, by name. "linear" is left out for a pair
+    without a fitted model."""
+    out: dict[str, FairValue] = {}
+    for name in cfg.fair_values:
+        if name == "micro":
+            out[name] = Microprice()
+        elif name == "linear":
+            if pair in cfg.linear_models:
+                out[name] = LinearModel(LinearSpec.load(cfg.linear_models[pair]))
+        else:
+            raise ValueError(f"unknown fair value {name}")
+    return out
+
+
+def make_strategy(cfg: Config, name: str, pair: str, fair: FairValue | None = None) -> Strategy:
     spec = PAIRS[pair]
     lot = round(cfg.lots[pair] * QTY_SCALE)
     if name == "naive":
@@ -54,11 +74,12 @@ def make_strategy(cfg: Config, name: str, pair: str) -> Strategy:
             k=cfg.as_k,
             tau_s=cfg.as_tau_s,
             requote_bps=cfg.as_requote_bps,
+            fair=fair,
         )
     raise ValueError(f"unknown strategy {name}")
 
 
-def make_agents(cfg: Config, pair: str) -> list[Agent]:
+def make_agents(cfg: Config, pair: str, fair: dict[str, FairValue] | None = None) -> list[Agent]:
     spec = PAIRS[pair]
     agents: list[Agent] = []
 
@@ -122,6 +143,17 @@ def make_agents(cfg: Config, pair: str) -> list[Agent]:
                     MODELS["l3"](),
                     ledger(),
                     latency_us=int(lat * 1000),
+                )
+            )
+    if "as" in cfg.strategies:
+        for name, source in (fair or {}).items():
+            agents.append(
+                Agent(
+                    f"as:{name}/l3",
+                    make_strategy(cfg, "as", pair, fair=source),
+                    MODELS["l3"](),
+                    ledger(),
+                    latency_us=int(cfg.latency_ms * 1000),
                 )
             )
     return agents
