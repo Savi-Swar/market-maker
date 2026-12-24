@@ -205,6 +205,43 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "incoming = isinstance(ev, Add) or (\n                isinstance(ev, Change) and old is not None and (old.px != ev.px or old.side != ev.side)\n            )",
         "incoming = isinstance(ev, Add)",
     ),
+    # ---- third review (2026-12-24): two orders in one timestamp, the book check's measures ----
+    (
+        "two incoming orders are two crossings",
+        E,
+        "self._pending[(id(a), id(o), ev.oid)] = (a, o, ev.oid)",
+        "self._pending.setdefault((id(a), id(o), 0), (a, o, ev.oid))",
+    ),
+    (
+        "book check: top-10 sizes",
+        SE,
+        'out[f"top{top}_{name}_qty_match"] = same / max(1, len(theirs))',
+        'out[f"top{top}_{name}_qty_match"] = 1.0',
+    ),
+    (
+        "book check: order ids",
+        SE,
+        'out["order_id_jaccard"] = len(ids_mine & ids_ref) / max(1, len(union))',
+        'out["order_id_jaccard"] = 1.0',
+    ),
+    (
+        "book check: best ask",
+        SE,
+        'out["best_match"] = float(book.best_bid() == ref.best_bid() and book.best_ask() == ref.best_ask())',
+        'out["best_match"] = float(book.best_bid() == ref.best_bid())',
+    ),
+    (
+        "book check: best bid",
+        SE,
+        'out["best_match"] = float(book.best_bid() == ref.best_bid() and book.best_ask() == ref.best_ask())',
+        'out["best_match"] = float(book.best_ask() == ref.best_ask())',
+    ),
+    (
+        "book check: every level on both sides",
+        SE,
+        "for side in (Side.BID, Side.ASK):\n        for px, lvl in ref.levels[side].items():",
+        "for side in (Side.BID,):\n        for px, lvl in ref.levels[side].items():",
+    ),
 ]
 
 

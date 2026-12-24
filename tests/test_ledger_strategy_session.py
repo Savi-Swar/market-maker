@@ -195,6 +195,70 @@ def test_book_check_waits_for_feed_messages_sent_before_the_snapshot(tmp_path: P
     assert got["n"] == 3 and got["exact"] == 3 and got["skipped"] == 0, got
 
 
+def test_compare_books_measures_by_hand() -> None:
+    """Each of the five measures on books that differ in exactly one way. 12 levels a side, so
+    the top 10 and the whole book are different sets."""
+    from market_maker.session import compare_books
+
+    def rows(
+        side: str, changes: dict[int, tuple[int, int]] | None = None
+    ) -> tuple[tuple[int, int, int], ...]:
+        """(px, qty, oid) for 12 levels; ``changes`` maps a level number to (qty, oid)."""
+        out = []
+        for i in range(12):
+            px = 1000 - i if side == "bid" else 1002 + i
+            qty, oid = (changes or {}).get(i, (10 + i, (1 if side == "bid" else 2) * 100 + i))
+            out.append((px, qty, oid))
+        return tuple(out)
+
+    def book_of(bids: tuple[tuple[int, int, int], ...], asks: tuple[tuple[int, int, int], ...]) -> Book:
+        b = Book()
+        b.load(Snapshot(0, bids, asks))
+        return b
+
+    mine = book_of(rows("bid"), rows("ask"))
+    same = {
+        "top10_bid_qty_match": 1.0,
+        "top10_ask_qty_match": 1.0,
+        "all_levels_qty_match": 1.0,
+        "order_id_jaccard": 1.0,
+        "best_match": 1.0,
+    }
+
+    def got(
+        bids: tuple[tuple[int, int, int], ...], asks: tuple[tuple[int, int, int], ...]
+    ) -> dict[str, float]:
+        return compare_books(mine, Snapshot(0, bids, asks))
+
+    assert got(rows("bid"), rows("ask")) == same
+    # one size among the top 10 asks: 9 of 10 there, 23 of 24 levels; ids and best unchanged
+    assert got(rows("bid"), rows("ask", {3: (99, 203)})) == {
+        **same,
+        "top10_ask_qty_match": 0.9,
+        "all_levels_qty_match": 23 / 24,
+    }
+    # the same on the bid side
+    assert got(rows("bid", {3: (99, 103)}), rows("ask")) == {
+        **same,
+        "top10_bid_qty_match": 0.9,
+        "all_levels_qty_match": 23 / 24,
+    }
+    # one size on the 12th ask level, outside the top 10: only the whole-book measure moves
+    assert got(rows("bid"), rows("ask", {11: (99, 211)})) == {**same, "all_levels_qty_match": 23 / 24}
+    # one order id differs (same size): 23 shared ids of 25 in the union
+    assert got(rows("bid"), rows("ask", {5: (15, 999)})) == {**same, "order_id_jaccard": 23 / 25}
+    # the venue's best ask is a level we do not have (and our last level is one it does not)
+    asks = ((1001, 1, 777), *rows("ask")[:11])
+    out = got(rows("bid"), asks)
+    assert (
+        out["best_match"] == 0.0 and out["top10_ask_qty_match"] == 0.9 and out["top10_bid_qty_match"] == 1.0
+    )
+    # the same for the best bid alone
+    bids = ((1001, 1, 778), *rows("bid")[:11])
+    out = compare_books(book_of(bids, rows("ask")), Snapshot(0, rows("bid"), rows("ask")))
+    assert out["best_match"] == 0.0 and out["top10_ask_qty_match"] == 1.0
+
+
 def test_book_check_counts_inexact_and_skipped_checks(tmp_path: Path) -> None:
     """Three checks: one true, one whose snapshot differs from the feed at a single level
     (every other measure still matches), one that arrives after the lagged book has passed

@@ -595,3 +595,25 @@ def test_resting_order_repriced_into_our_quote_is_an_incoming_order() -> None:
         assert ag["l3"].stats["crossings_refused"] == (1 if sub == SUB_MOC else 0)
         assert filled(qo) == 6 and all(got[m] == 6 for m in L2_MODELS if m != "touch"), (sub, got)
         assert filled(off) == 0 and filled(po) == 0
+
+
+def test_two_crossing_orders_in_one_timestamp_both_count_without_order_information() -> None:
+    """Two sells, 6 and 3 lots, come to rest at our 10-lot bid in the same microsecond. A level
+    feed shows 9 lots resting across our quote: both orders count, each once."""
+    ag, off, qo, po = with_variants()
+    everyone = [*ag.values(), off, qo, po]
+    for a in everyone:
+        place(a, B, 100, 10, active_ts=T0 + 1)
+    run(
+        [
+            book((97, 5, 1), asks=((102, 5, 900),)),
+            Add(T0 + 2, 5, S, 100, 6),
+            Add(T0 + 2, 6, S, 100, 3),
+            Add(T0 + 3, 7, B, 96, 1),
+        ],
+        everyone,
+    )
+    got = fills(ag)
+    assert filled(qo) == 9 and all(got[m] == 9 for m in L2_MODELS if m != "touch"), (got, filled(qo))
+    assert got["touch"] == 10 and got["l3"] == 9
+    assert filled(off) == 0 and filled(po) == 0
