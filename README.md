@@ -94,15 +94,15 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 109 rules in a copy of
-  HEAD; the test suite fails for all 109. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 110 rules in a copy of
+  HEAD; the test suite fails for all 110. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
   measures). 33 are forward-test rules: the live client (gap line and new snapshot on a
   missed message, new chain per connection, stop hook), the missed-message chain, the scorer
   (bps, fees, paired-session gaps, each markout horizon, session selection, killed sessions,
-  the interval, feed pooling) and the grader (inclusive bounds, missing value, identity). 27 are the rules for market orders,
+  the interval, feed pooling) and the grader (inclusive bounds, missing value, identity). 28 are the rules for market orders,
   exchange-time order and refused messages (next item).
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
   not a result). Each now has a rule, tests and mutants.
@@ -112,7 +112,11 @@ work; it applies the same question to a live crypto venue whose public feed is o
     In arrival order a level model sees the level shrink, then the print, and counts one
     execution twice (in the test, 3 lots where 1 traded); the order-level model matches the
     print to the order it hit and is unaffected. The session now holds events 500 ms and
-    feeds every model in exchange-time order, prints first inside a timestamp.
+    feeds every model in exchange-time order, prints first inside a timestamp. Replayed
+    through the fixed code, the same hours give no event out of place (0 of 3,474,193), no
+    book anomaly, and 16 of 16 book checks exact; in arrival order 29,100 events are out of
+    place and the book counts 8 anomalies. Fill counts of the level models move by under 2%
+    for the touch-joining strategy and by up to 26% for the Avellaneda-Stoikov one.
   - *Market orders.* 36 orders were market orders (subtypes 1 and 2), each created and
     deleted inside one microsecond. A buy by value is created with size 0 at 999999999.00,
     and its prints were capped by that size of 0 when its order lines came first: no fill
