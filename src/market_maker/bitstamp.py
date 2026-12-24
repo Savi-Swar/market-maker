@@ -92,13 +92,15 @@ class ChainCheck:
     between was not delivered. A null ``pre_event_id`` after the first message counts too:
     the venue's page describes it as a restart that needs a full recovery (read through
     excerpts, never observed). The first message on a channel after ``reset`` has nothing to
-    compare with. Messages without an ``event_id`` (trades) are ignored.
+    compare with. Messages without an ``event_id`` (trades) are ignored; an order message
+    without one (never seen) is counted in ``unchecked``.
     """
 
     def __init__(self) -> None:
         self._last: dict[str, str] = {}
         self.checked: Counter[str] = Counter()  # by channel
         self.breaks: Counter[str] = Counter()
+        self.unchecked: Counter[str] = Counter()  # order messages with no usable event_id
 
     def reset(self) -> None:
         """A new connection: the next message on each channel has no predecessor."""
@@ -106,9 +108,12 @@ class ChainCheck:
 
     def broke(self, msg: dict[str, Any]) -> bool:
         eid, pre = msg.get("event_id"), msg.get("pre_event_id")
-        if not isinstance(eid, str):
-            return False
         ch = str(msg.get("channel", ""))
+        if not isinstance(eid, str):
+            # if the venue drops or retypes the id, the check goes blind: say so in numbers
+            if ch.startswith("live_orders_") and str(msg.get("event", "")).startswith("order_"):
+                self.unchecked[ch] += 1
+            return False
         last = self._last.get(ch)
         self._last[ch] = eid
         if last is None:

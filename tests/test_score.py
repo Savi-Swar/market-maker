@@ -3,12 +3,26 @@ bootstrap intervals. Values are worked by hand in the comments."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from market_maker import main
-from market_maker.score import base_agent, bootstrap_agent, grade, load_session, resamples, score, select
+from market_maker.score import (
+    _interval,
+    base_agent,
+    bootstrap_agent,
+    check_bands,
+    grade,
+    load_report,
+    load_session,
+    resamples,
+    score,
+    select,
+)
 
 
 def agent(
@@ -40,13 +54,14 @@ def write_session(
     reorder: tuple[int, int, int] | None = (1000, 40, 0),
     refused: int = 0,
     off_grid: int = 0,
+    end: str = "end",
 ) -> Path:
     feed = {
         "wall_s": wall_s,
         "pairs": {
             "btcusd": {
                 "sequencer": {"events": 1000, "ts_backwards": 5},
-                "chain": {"checked": 500_000, "breaks": 1},
+                "chain": {"checked": 500_000, "breaks": 1, "unchecked": 3},
                 "gaps": {"reconnect": 2},
                 "book_checks": {"n": checks, "all_levels_qty_match": match, "min_order_id_jaccard": jaccard},
                 "parse_errors": refused,
@@ -72,7 +87,7 @@ def write_session(
         },
     ]
     if final:
-        lines.append({"kind": "end", "reason": "end"})
+        lines.append({"kind": "end", "reason": end})
     text = "".join(json.dumps(x) + "\n" for x in lines)
     if torn:
         text += '{"kind": "round", "round": 3, "pai'
@@ -307,6 +322,7 @@ def test_feed_health_pools_book_checks_and_keeps_the_worst_id_overlap(tmp_path: 
     assert feed["book_checks"] == 20 and feed["min_order_id_jaccard"] == 0.95
     assert abs(feed["all_levels_match_mean"] - (4 * 1.0 + 12 * 0.5 + 4 * 1.0) / 20) < 1e-12
     assert feed["chain_checked"] == 1_500_000 and feed["chain_breaks"] == 3
+    assert feed["chain_unchecked"] == 9
     assert abs(feed["chain_breaks_per_million"] - 2.0) < 1e-9
 
 
@@ -376,8 +392,319 @@ def test_grade_bounds_are_inclusive_and_identity_reads_every_agent(tmp_path: Pat
     out2 = score([s for s in [load_session(s2)] if s], reps=10)
     assert grade(out2, {"claims": [{"id": "identity", "kind": "identity"}]})["claims"][0]["result"] == "fail"
     assert out2["pairs"]["btcusd"]["naive/touch"]["identity_ok"] is False
-    # no session at all: nothing was checked, so it is not a pass
-    assert (
-        grade(score([], reps=10), {"claims": [{"id": "identity", "kind": "identity"}]})["claims"][0]["result"]
-        == "fail"
+    ident = {"claims": [{"id": "identity", "kind": "identity"}]}
+    # no session at all, or sessions with no agent: nothing was checked, so it is not a pass
+    assert grade(score([], reps=10), ident)["claims"][0]["result"] == "no_data"
+    s3 = write_session(tmp_path / "c.jsonl", {})
+    out3 = score([s for s in [load_session(s3)] if s], reps=10)
+    assert out3["sessions"] == 1 and grade(out3, ident)["claims"][0]["result"] == "no_data"
+    # an agent block that does not say its identity held counts as one that did not
+    silent = {"sessions": 1, "pairs": {"btcusd": {"naive/l3": {"identity_ok": True}, "naive/touch": {}}}}
+    assert grade(silent, ident)["claims"][0]["result"] == "fail"
+    # two sessions, the identity broken in one: the pooled flag is false
+    s4 = write_session(
+        tmp_path / "d.jsonl", {"naive/l3": agent(100, 1), "naive/touch": agent(200, 2)}, started=5
     )
+    out4 = score([s for s in (load_session(s4), load_session(s2)) if s], reps=10)
+    assert out4["pairs"]["btcusd"]["naive/touch"]["identity_ok"] is False
+    assert out4["pairs"]["btcusd"]["naive/l3"]["identity_ok"] is True
+
+
+CLAIM = {"pair": "btcusd", "agent": "naive/l3", "metric": "pnl_prefee_bps"}
+
+
+@pytest.mark.parametrize(
+    ("claims", "why"),
+    [
+        (None, "no claims"),
+        ([], "no claims"),
+        ([{**CLAIM, "hi": 1}], "without an id"),
+        ([{"id": "a", **CLAIM, "hi": 1}, {"id": "a", **CLAIM, "lo": 0}], "used twice"),
+        ([{"id": "a", **CLAIM}], "no bound"),
+        ([{"id": "a", **CLAIM, "lo": None, "hi": None}], "no bound"),
+        ([{"id": "a", **CLAIM, "low": 0, "high": 1}], "unknown keys"),
+        ([{"id": "a", **CLAIM, "hi": 1, "low": 0}], "unknown keys"),
+        ([{"id": "a", "kind": "feeds", "pair": "btcusd", "metric": "chain_breaks", "hi": 1}], "unknown kind"),
+        (
+            [{"id": "a", "kind": "feed", "pair": "btcusd", "agent": "naive/l3", "metric": "x", "hi": 1}],
+            "unknown keys",
+        ),
+        ([{"id": "a", "kind": "identity", "hi": 1}], "unknown keys"),
+        ([{"id": "a", "pair": "btcusd", "metric": "pnl_prefee_bps", "hi": 1}], "missing"),
+        ([{"id": "a", "kind": "feed", "pair": "btcusd", "hi": 1}], "missing"),
+        ([{"id": "a", **CLAIM, "hi": "1"}], "not a number"),
+        ([{"id": "a", **CLAIM, "lo": True}], "not a number"),
+        ([{"id": "a", **CLAIM, "lo": 2, "hi": 1}], "lo is above hi"),
+        ([{"id": "a", **CLAIM, "vs_l3": "yes", "hi": 1}], "vs_l3"),
+        ([{"id": "a", **CLAIM, "vs_base": 1, "hi": 1}], "vs_base"),
+        ([{"id": "a", **CLAIM, "vs_base": True, "vs_l3": True, "hi": 1}], "two different comparisons"),
+    ],
+)
+def test_grader_refuses_a_bands_file_it_would_not_read_as_written(claims: Any, why: str) -> None:
+    bands = {"version": 1} if claims is None else {"version": 1, "claims": claims}
+    with pytest.raises(ValueError, match=why):
+        check_bands(bands)
+    with pytest.raises(ValueError, match=why):  # and the grader checks before it grades
+        grade({"sessions": 1, "pairs": {"btcusd": {"naive/l3": {"pnl_prefee_bps": 0.5}}}}, bands)
+
+
+def test_a_well_formed_bands_file_is_accepted() -> None:
+    check_bands(
+        {
+            "version": 3,
+            "claims": [
+                {"id": "a", **CLAIM, "lo": 1, "hi": 1, "note": "equal bounds are a point claim"},
+                {"id": "b", **CLAIM, "vs_l3": False, "hi": 0.5},
+                {"id": "e", **CLAIM, "vs_base": True, "vs_l3": False, "lo": 0},
+                {"id": "c", "kind": "feed", "pair": "btcusd", "metric": "chain_breaks", "hi": 0},
+                {"id": "d", "kind": "identity", "note": "x"},
+            ],
+        }
+    )
+
+
+def _five(tmp_path: Path) -> list[Any]:
+    """Five sessions with different numbers; touch did not run in the third, and the fourth
+    ran touch without its L3 reference (with a notional far above the others)."""
+    spec = [
+        ({"naive/l3": agent(100, 1, 10, 0.5, -0.2), "naive/touch": agent(250, 3, 30, 1.5, -0.7)}, 3600),
+        ({"naive/l3": agent(300, -2, 25, 1.0, -1.5), "naive/touch": agent(500, -5, 60, 2.0, -3.0)}, 7200),
+        ({"naive/l3": agent(150, 0.5, 12, 0.7, -0.1)}, 1800),
+        ({"naive/touch": agent(9000, 40, 700, 30.0, -4.0)}, 5400),
+        ({"naive/l3": agent(220, 2.5, 21, 1.1, -0.4), "naive/touch": agent(330, 1, 44, 2.5, -2.0)}, 9000),
+    ]
+    files = [
+        write_session(tmp_path / f"s{i}.jsonl", ag, started=100.0 + i, wall_s=w)
+        for i, (ag, w) in enumerate(spec)
+    ]
+    return [s for s in map(load_session, files) if s]
+
+
+def test_gap_interval_is_the_interval_of_the_gap(tmp_path: Path) -> None:
+    out = score(_five(tmp_path), reps=400)
+    gap = out["pairs"]["btcusd"]["naive/touch"]["vs_l3"]
+    # sessions with both: 250/100, 500/300, 330/220 -> 1080 / 620
+    assert abs(gap["fill_ratio"] - 1080 / 620) < 1e-12
+    lo, hi = gap["ci95"]["fill_ratio"]
+    # any resample of those sessions gives a ratio between 1.5 (330/220) and 2.5 (250/100); the
+    # session without the reference (notional 9000) must not enter the interval either
+    assert 1.5 <= lo <= gap["fill_ratio"] <= hi <= 2.5
+
+
+def test_bootstrap_intervals_match_an_independent_recomputation(tmp_path: Path) -> None:
+    ss = _five(tmp_path)
+    reps = 300
+    idx = resamples(len(ss), reps)
+    assert len(idx) == reps and all(len(sample) == len(ss) for sample in idx)
+    assert {i for sample in idx for i in sample} == set(range(len(ss)))
+    out = score(ss, reps=reps)["pairs"]["btcusd"]["naive/touch"]
+
+    def tot(sample: list[int], name: str, field: str, need_ref: bool = False) -> float:
+        t = 0.0
+        for i in sample:
+            ag = ss[i].agents["btcusd"]
+            if "naive/touch" not in ag or (need_ref and "naive/l3" not in ag) or name not in ag:
+                continue
+            t += ss[i].hours if field == "hours" else float(ag[name][field])
+        return t
+
+    def adv(sample: list[int]) -> float:
+        return sum(
+            float(ss[i].agents["btcusd"]["naive/touch"]["adverse_usd"]["60"])
+            for i in sample
+            if "naive/touch" in ss[i].agents["btcusd"]
+        )
+
+    def ratio(num: float, den: float, scale: float = 1.0) -> float | None:
+        return scale * num / den if den > 0 else None
+
+    T = "naive/touch"
+    stats = {
+        "pnl_prefee_bps": lambda s: ratio(tot(s, T, "pnl_prefee_usd"), tot(s, T, "notional_usd"), 1e4),
+        "spread_bps": lambda s: ratio(tot(s, T, "spread_usd"), tot(s, T, "notional_usd"), 1e4),
+        "adverse_60s_bps": lambda s: ratio(adv(s), tot(s, T, "notional_usd"), 1e4),
+        "inventory_bps": lambda s: ratio(tot(s, T, "inventory_usd"), tot(s, T, "notional_usd"), 1e4),
+        "fills_per_hour": lambda s: ratio(tot(s, T, "fills"), tot(s, T, "hours")),
+        "fill_ratio": lambda s: ratio(
+            tot(s, T, "notional_usd", True), tot(s, "naive/l3", "notional_usd", True)
+        ),
+        "pnl_gap_bps": lambda s: ratio(
+            tot(s, T, "pnl_prefee_usd", True) - tot(s, "naive/l3", "pnl_prefee_usd", True),
+            tot(s, "naive/l3", "notional_usd", True),
+            1e4,
+        ),
+    }
+    seen = 0
+    for key, fn in stats.items():
+        vals = sorted(v for v in (fn(sample) for sample in idx) if v is not None)
+        assert reps // 2 <= len(vals)  # some resamples have no touch session at all, most do
+        want = (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])
+        got = out["vs_l3"]["ci95"][key] if key in ("fill_ratio", "pnl_gap_bps") else out["ci95"][key]
+        assert got[0] == pytest.approx(want[0], rel=1e-12, abs=1e-12), key
+        assert got[1] == pytest.approx(want[1], rel=1e-12, abs=1e-12), key
+        assert want[0] < want[1], key  # the sessions differ, so every interval has width
+        seen += 1
+    assert seen == 7
+    # every statistic is its own: no two intervals coincide
+    all_ci = [tuple(out["ci95"][k]) for k in out["ci95"]] + [
+        tuple(out["vs_l3"]["ci95"][k]) for k in out["vs_l3"]["ci95"]
+    ]
+    assert len(set(all_ci)) == 7
+
+
+def test_interval_needs_half_the_replicates_not_all() -> None:
+    assert _interval([1.0] * 499, 1001) == (None, None)
+    assert _interval([1.0] * 500, 1001) == (1.0, 1.0)
+    assert _interval([float(i) for i in range(600)], 1001) == (14.0, 584.0)
+
+
+def test_select_bounds_and_order(tmp_path: Path) -> None:
+    mk = lambda n, **kw: load_session(write_session(tmp_path / n, {"naive/l3": agent(1, 0)}, **kw))  # noqa: E731
+    ss = [
+        s
+        for s in (
+            mk("4", started=40),
+            mk("2", started=20),
+            mk("3", started=30, wall_s=600),
+            mk("1", started=10),
+        )
+        if s
+    ]
+    assert [s.started_unix for s in select(ss)] == [10, 20, 30, 40]  # by start time, whatever the input order
+    assert [s.started_unix for s in select(ss, since_unix=30)] == [30, 40]  # since is inclusive
+    assert [s.started_unix for s in select(ss, until_unix=30)] == [10, 20]  # until is exclusive
+    assert [s.started_unix for s in select(ss, min_hours=600 / 3600)] == [
+        10,
+        20,
+        30,
+        40,
+    ]  # a session of exactly the minimum counts
+    assert [s.started_unix for s in select(ss, min_hours=600 / 3600 + 1e-9)] == [10, 20, 40]
+
+
+def test_agent_hours_and_complete_count(tmp_path: Path) -> None:
+    files = [
+        write_session(
+            tmp_path / "a.jsonl",
+            {"naive/l3": agent(100, 1, 10), "naive/touch": agent(100, 1, 30)},
+            started=1,
+            wall_s=3600,
+        ),
+        write_session(tmp_path / "b.jsonl", {"naive/l3": agent(100, 1, 10)}, started=2, wall_s=7200),
+        write_session(
+            tmp_path / "c.jsonl", {"naive/l3": agent(100, 1, 10)}, started=3, wall_s=1800, final=False
+        ),
+        write_session(
+            tmp_path / "d.jsonl", {"naive/l3": agent(100, 1, 10)}, started=4, wall_s=1800, end="error"
+        ),
+        write_session(
+            tmp_path / "e.jsonl", {"naive/l3": agent(100, 1, 10)}, started=5, wall_s=1800, end="interrupted"
+        ),
+    ]
+    ss = [s for s in map(load_session, files) if s]
+    assert [s.complete for s in ss] == [True, True, False, False, False]
+    assert [s.end_reason for s in ss] == ["end", "end", None, "error", "interrupted"]
+    out = score(ss, reps=10)
+    assert (out["sessions"], out["complete_sessions"]) == (5, 2)
+    touch, l3 = out["pairs"]["btcusd"]["naive/touch"], out["pairs"]["btcusd"]["naive/l3"]
+    # touch ran in the first session only: its hours are that session's, not all 4.5
+    assert (touch["sessions"], touch["hours"], touch["fills_per_hour"]) == (1, 1.0, 30.0)
+    assert (l3["sessions"], l3["hours"]) == (5, 4.5) and abs(l3["fills_per_hour"] - 50 / 4.5) < 1e-12
+    assert [(i["file"], i["complete"], i["end_reason"]) for i in out["inputs"]][2:4] == [
+        ("c.jsonl", False, None),
+        ("d.jsonl", False, "error"),
+    ]
+    assert out["inputs"][0]["sha256"] == hashlib.sha256(files[0].read_bytes()).hexdigest()
+    assert out["inputs"][0]["started_unix"] == 1 and out["inputs"][1]["hours"] == 2.0
+
+
+def test_the_same_session_is_counted_once_and_a_second_file_for_it_is_refused(tmp_path: Path) -> None:
+    ag = {"naive/l3": agent(100, 1)}
+    a = write_session(tmp_path / "a.jsonl", ag, started=1)
+    b = write_session(tmp_path / "b.jsonl", ag, started=2)
+    copy = tmp_path / "copy-of-a.jsonl"
+    copy.write_bytes(a.read_bytes())
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("")
+    ss, counts = load_report([a, b, a, copy, empty])
+    assert [Path(s.path).name for s in ss] == ["a.jsonl", "b.jsonl"]
+    assert counts == {"files": 5, "unscorable": 1, "duplicates": 2}
+    # the same session (commit and start) in a file with other contents: which one is it?
+    other = write_session(tmp_path / "a2.jsonl", {"naive/l3": agent(999, 9)}, started=1)
+    with pytest.raises(ValueError, match="two files for the session"):
+        load_report([a, other])
+    # same start under another commit is another session
+    c = write_session(tmp_path / "c.jsonl", ag, started=1, commit="c2")
+    assert len(load_report([a, c])[0]) == 2
+    # two sessions in one file: refused, the first would be lost
+    two = tmp_path / "two.jsonl"
+    two.write_bytes(a.read_bytes() + b.read_bytes())
+    with pytest.raises(ValueError, match="two sessions in one file"):
+        load_session(two)
+
+
+def test_score_cli_uses_every_argument_and_says_what_it_scored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ag = lambda pnl: {"naive/l3": agent(100, pnl)}  # noqa: E731
+    files = [
+        write_session(tmp_path / "s1.jsonl", ag(1), started=100, wall_s=3600),
+        write_session(tmp_path / "s2.jsonl", ag(2), started=200, wall_s=3600),
+        write_session(tmp_path / "s3.jsonl", ag(4), started=300, wall_s=600),
+        write_session(tmp_path / "s4.jsonl", ag(8), started=400, wall_s=3600),
+    ]
+    paths = [str(f) for f in files]
+    out = tmp_path / "score.json"
+
+    def run(*args: str) -> dict[str, Any]:
+        assert main(["score", *paths, "--out", str(out), *args]) == 0
+        return dict(json.loads(out.read_text()))
+
+    starts = lambda o: [i["started_unix"] for i in o["inputs"]]  # noqa: E731
+    assert starts(run()) == [100, 200, 300, 400]
+    assert starts(run("--since-unix", "200")) == [200, 300, 400]
+    assert starts(run("--until-unix", "300")) == [100, 200]
+    assert starts(run("--min-hours", "0.5")) == [100, 200, 400]
+    got = run("--since-unix", "100", "--until-unix", "7300", "--min-hours", "0.5", "--reps", "7")
+    assert got["selection"] == {
+        "commit": None,
+        "since_unix": 100.0,
+        "until_unix": 7300.0,
+        "min_hours": 0.5,
+        "reps": 7,
+        "files": 4,
+        "unscorable": 0,
+        "duplicates": 0,
+        "not_selected": 1,
+        "coverage_frac": 3.0 / 2.0,  # three one-hour sessions in a two-hour window
+    }
+    assert run()["selection"]["coverage_frac"] is None  # no window given, no coverage
+    # --reps reaches the bootstrap
+    ss = [s for s in map(load_session, files) if s]
+    ci7 = score(ss, reps=7)["pairs"]["btcusd"]["naive/l3"]["ci95"]["pnl_prefee_bps"]
+    ci900 = score(ss, reps=900)["pairs"]["btcusd"]["naive/l3"]["ci95"]["pnl_prefee_bps"]
+    assert ci7 != ci900
+    assert run("--reps", "7")["pairs"]["btcusd"]["naive/l3"]["ci95"]["pnl_prefee_bps"] == list(ci7)
+    assert run("--reps", "900")["pairs"]["btcusd"]["naive/l3"]["ci95"]["pnl_prefee_bps"] == list(ci900)
+    # --bands: graded, and the output names the bands file it used
+    bands = tmp_path / "bands.json"
+    bands.write_text(
+        json.dumps(
+            {"version": "v7", "claims": [{"id": "c", **CLAIM, "hi": 0}, {"id": "i", "kind": "identity"}]}
+        )
+    )
+    assert "grade" not in run()
+    capsys.readouterr()
+    g = run("--bands", str(bands))["grade"]
+    assert (g["passed"], g["failed"], g["no_data"], g["total"]) == (1, 1, 0, 2)  # a failed band is rc 0
+    assert g["bands"] == {
+        "file": "bands.json",
+        "bytes": len(bands.read_bytes()),
+        "sha256": hashlib.sha256(bands.read_bytes()).hexdigest(),
+        "version": "v7",
+    }
+    assert "graded: 1 pass, 1 fail, 0 no data" in capsys.readouterr().err
+    # nothing selected is an error, and no output file is written
+    out.unlink()
+    assert main(["score", *paths, "--out", str(out), "--commit", "nope"]) == 2
+    assert not out.exists() and "no session selected" in capsys.readouterr().err
