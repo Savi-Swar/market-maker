@@ -122,8 +122,9 @@ class PairEngine:
         self._aggr: dict[int, _Aggr] = {}  # aggressive orders
         self._printed: set[int] = set()  # ids of orders that were the aggressor of a print
         # (agent, paper order, incoming order id): crossings an agent without order
-        # information may be filled by, if the incoming order still rests at the end
-        self._pending: list[tuple[Agent, PaperOrder, int]] = []
+        # information may be filled by, if the incoming order still rests at the end.
+        # Keyed, so an order re-priced inside its own timestamp is one crossing, not two.
+        self._pending: dict[tuple[int, int, int], tuple[Agent, PaperOrder, int]] = {}
 
     # ---------------------------------------------------------------------------------------
     def _mid2(self) -> int | None:
@@ -173,7 +174,7 @@ class PairEngine:
         # Without order information a crossing order is seen only as a level feed shows it:
         # if it rests when its timestamp ends (then no real order is left at its price or
         # better on our side, so we would have been first). Its type is unknown: it fills.
-        for a, o, oid in self._pending:
+        for a, o, oid in self._pending.values():
             r = self.book.orders.get(oid)
             if r is not None and o.state is OrderState.ACTIVE and reaches(o, r.side, r.px):
                 self._record(a, o, a.model.shared_rest(o, r.qty), self.ts)
@@ -292,7 +293,7 @@ class PairEngine:
                         if not a.full:
                             if a.cross_passive:
                                 # decided when the timestamp ends: does the order rest?
-                                self._pending.append((a, o, ev.oid))
+                                self._pending[(id(a), id(o), ev.oid)] = (a, o, ev.oid)
                         elif (aggressive or a.cross_passive) and strictly_better(o, self.book.best(o.side)):
                             if taker:
                                 self._record(a, o, m.shared_cross(o, ev.oid, ev.qty), ts)

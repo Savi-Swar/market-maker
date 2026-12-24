@@ -94,14 +94,17 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 34 rules (queue ahead,
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 43 rules (queue ahead,
   cancel timing, dedup, crossing, order types, evidence of execution, what a level feed
-  shows, credit cap, remainder, feed gap, latency, fill marking, each L2 model's own rule,
-  the book check's wait) in a copy of HEAD; the test suite fails for all 34.
+  shows, re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2
+  model's own rule, each named agent's settings, the book check's wait and its counts) in a
+  copy of HEAD; the test suite fails for all 43.
 - **Order types on real data** (one 6-minute recording, 2026-12-24, local, not a result). Of
   3,658 orders created and deleted whole in one microsecond with no print, 3,030 were
-  immediate-or-cancel orders that reached no real order, and 628 were maker-or-cancel orders
-  the venue refused. Replaying it with the naive strategy, the L3 model counts 51 fills on
+  immediate-or-cancel orders that reached no real order and 628 were maker-or-cancel. Of
+  those 628, 501 crossed the rebuilt book, so the venue refused them; the other 127 did not
+  cross it, and why they were deleted is not known (a reviewer's recording shows the same
+  split: 971 crossing, 425 not). Replaying it with the naive strategy, the L3 model counts 51 fills on
   BTC/USD and 39 on ETH/USD. The five L2 models count 134 to 239 and 264 to 307, because most
   of what crosses their quote is a maker-or-cancel order that would have been refused; exact
   queue position without order types counts 143 and 267. The L2 model that trusts only
@@ -112,12 +115,15 @@ work; it applies the same question to a live crypto venue whose public feed is o
   at each snapshot's own exchange time: every level's size and every order id. In two live
   runs of this code on 2026-12-24 (local, not results) it was equal in 80 of 80 checks: 10
   in a 6-minute run and 70 in a 12-minute run with a check every 20 s. A reviewer's
-  independent 5-minute run was equal in 17 of 18; one ETH/USD check differed on 2 of the top 10 ask levels (99.8%
-  of order ids in common). The cause was not found. One race that could do it is fixed: the
+  independent 5-minute run was equal in 9 of 9 checks on BTC/USD and not in all 9 on ETH/USD
+  (at least one check differed; over the 9, 97.8% of top-10 ask levels matched and the lowest
+  order-id overlap was 99.8%). The cause was not found. One race that could do it is fixed: the
   comparison used to run when the REST reply was handled, even if feed messages sent before
   the snapshot were still unread (0.1% of messages in the 12-minute run arrived more than a
   second late). It now waits until the stream has passed the snapshot's time by 10 s, and a
-  test delivers the reply early to prove it. Each session reports how many checks were exact.
+  test delivers the reply early to prove it. On the fixed code the reviewer's 8-minute run was
+  equal in 30 of 30. Each session reports how many checks were exact and how many could not
+  be compared.
 - **Attribution identity** holds exactly for every agent, every round (checked in code and in
   tests against an independent mark-to-market).
 
@@ -153,12 +159,19 @@ delay histogram, book-check match rates). It never contains prices, order ids or
   have done instead is unknown. In the synthetic test this is where L3 goes wrong (6 of the
   23 small-ghost cases where the ghost changes a venue decision).
 - **A killed fill-or-kill order never fills us.** With our quote added it might have filled.
-  It is counted (`aggressors_refused`, `crossings_refused`); none of the 46 fill-or-kill
-  orders in the 6-minute recording was killed.
+  None of the 46 fill-or-kill orders in the 6-minute recording was killed, nor any of 98 in a
+  reviewer's recordings. The session's refusal counters (`aggressors_refused`,
+  `crossings_refused`) are almost all maker-or-cancel refusals, so they do not give the
+  number of killed fill-or-kill orders.
 - **Order types come from the feed's `order_subtype`.** The meanings of 4, 5 and 6 were read
   from excerpts of Bitstamp's WebSocket page and from the REST page's description of
   maker-or-cancel orders ("In case it would be, the order is cancelled"), and they match
-  what every such order did in the recording.
+  what every such order did in the recording. Other values are rare (1, 8 and 20: 10 of
+  244,010 orders in a reviewer's recordings) and are treated as plain limit orders.
+- **Re-priced orders were never seen.** The feed allows a resting order to change price; in
+  a reviewer's recordings none of 244,010 orders did (changes were executions or size
+  reductions). The rules for it (it counts as an incoming order at its new price, once) are
+  tested on synthetic events only.
 - **Latency is assumed**, not measured: 100 ms order entry and cancel, with 10 ms and 500 ms
   sensitivity agents.
 - **Hidden or iceberg liquidity**, if Bitstamp has any, is invisible; prints on unseen orders
