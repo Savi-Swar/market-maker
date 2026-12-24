@@ -9,6 +9,9 @@ connection is rebuilt. A book-check snapshot is fetched every ``check_s`` second
 Missed messages: the orders channels chain each message to the one before (``ChainCheck``).
 A break emits a gap line for that pair, before the message that revealed it, and a new sync
 snapshot is fetched; the session drops every paper order of that pair, as for any gap.
+A message the parser refuses is handled the same way (gap line ``parse_error``), and it is
+still recorded. However many breaks or refused messages arrive, a pair has one snapshot
+round in flight and at most one more waiting, so the REST endpoint is never flooded.
 
 ``stop`` (optional) is polled between messages; when it returns True the client returns as at
 ``stop_at_us``. The recorder uses it to stop on battery power, a closed lid or a full disk.
@@ -26,10 +29,12 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from market_maker.bitstamp import (
+    PAIRS,
     REST_BOOK_URL,
     WS_URL,
     ChainCheck,
     channel_pair,
+    parses,
     subscribe_messages,
 )
 from market_maker.recorder import now_us
@@ -60,8 +65,10 @@ async def run_live(
         "rest_errors": 0,
         "chain_checked": 0,
         "chain_breaks": 0,
+        "parse_errors": 0,
     }
     chain = ChainCheck()
+    specs = {p: PAIRS[p] for p in pairs if p in PAIRS}
 
     def done() -> bool:
         return now_us() >= stop_at_us or (stop is not None and stop())
@@ -92,13 +99,34 @@ async def run_live(
                 for p in pairs:
                     await snapshot(p, "check")
 
+        tasks: list[asyncio.Task[None]] = []
+        syncing: dict[str, asyncio.Task[None]] = {}
+        again: set[str] = set()
+
+        async def sync_rounds(pair: str) -> None:
+            while True:
+                again.discard(pair)
+                await sync_snapshots(pair)
+                if pair not in again:
+                    return
+
+        def request_sync(pair: str) -> None:
+            t = syncing.get(pair)
+            if t is not None and not t.done():
+                again.add(pair)  # one more round when the running one ends
+                return
+            syncing[pair] = asyncio.create_task(sync_rounds(pair))
+            tasks.append(syncing[pair])
+
         check_task = asyncio.create_task(checker())
         try:
             async for ws in connect(WS_URL, max_size=2**24, ping_interval=20, open_timeout=20):
                 stats["connections"] += 1
                 chain.reset()
                 confirmed: dict[str, int] = {p: 0 for p in pairs}
-                tasks: list[asyncio.Task[None]] = []
+                tasks.clear()
+                syncing.clear()
+                again.clear()
                 try:
                     for p in pairs:
                         for m in subscribe_messages(p):
@@ -121,11 +149,15 @@ async def run_live(
                         silent_s = 0.0
                         text = raw if isinstance(raw, str) else raw.decode()
                         msg = json.loads(text)
-                        if chain.broke(msg):
+                        why = "chain_break" if chain.broke(msg) else None
+                        if why is None and not parses(msg, specs):
+                            why = "parse_error"
+                            stats["parse_errors"] += 1
+                        if why is not None:
                             cp = channel_pair(msg.get("channel", ""))
-                            on_record({"r": now_us(), "c": "gap", "pair": cp, "m": "chain_break"})
+                            on_record({"r": now_us(), "c": "gap", "pair": cp, "m": why})
                             if cp is not None and cp in confirmed:
-                                tasks.append(asyncio.create_task(sync_snapshots(cp)))
+                                request_sync(cp)
                         on_record({"r": now_us(), "c": "ws", "m": text})
                         ev = msg.get("event")
                         if ev == "bts:subscription_succeeded":
@@ -133,7 +165,7 @@ async def run_live(
                             if cp is not None and cp in confirmed:
                                 confirmed[cp] += 1
                                 if confirmed[cp] == 2:
-                                    tasks.append(asyncio.create_task(sync_snapshots(cp)))
+                                    request_sync(cp)
                         elif ev == "bts:request_reconnect":
                             break
                 except (ConnectionClosed, OSError):

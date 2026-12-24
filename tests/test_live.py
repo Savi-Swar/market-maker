@@ -12,15 +12,19 @@ import pytest
 
 from market_maker import live
 from market_maker.recorder import now_us
+from tests.synth import order_msg
 
 
 def ack(channel: str) -> str:
     return json.dumps({"event": "bts:subscription_succeeded", "channel": channel, "data": {}})
 
 
-def order(eid: str, pre: str | None, pair: str = "btcusd") -> str:
-    m = {"event": "order_created", "channel": f"live_orders_{pair}", "event_id": eid, "pre_event_id": pre}
-    return json.dumps({**m, "data": {}})
+def order(eid: str, pre: str | None, pair: str = "btcusd", price: str | None = None) -> str:
+    """A well-formed order message; ``price`` replaces its price string (to make a bad one)."""
+    m = order_msg("order_created", 5, 0, 4974461, 100, 1_798_000_000_000_000)
+    if price is not None:
+        m["data"]["price_str"] = price
+    return json.dumps({**m, "channel": f"live_orders_{pair}", "event_id": eid, "pre_event_id": pre})
 
 
 class FakeWS:
@@ -54,7 +58,11 @@ class FakeConnect:
 
 
 def run(
-    monkeypatch: pytest.MonkeyPatch, sockets: list[FakeWS], pairs: list[str], seconds: float = 0.5
+    monkeypatch: pytest.MonkeyPatch,
+    sockets: list[FakeWS],
+    pairs: list[str],
+    seconds: float = 0.5,
+    sync_waits: tuple[float, ...] = (0.0,),
 ) -> tuple[list[dict[str, Any]], dict[str, int], list[str]]:
     fetched: list[str] = []
 
@@ -64,7 +72,7 @@ def run(
 
     monkeypatch.setattr(live, "connect", FakeConnect(sockets))
     monkeypatch.setattr(live, "fetch_book", fake_fetch)
-    monkeypatch.setattr(live, "SYNC_WAITS_S", (0.0,))
+    monkeypatch.setattr(live, "SYNC_WAITS_S", sync_waits)
     records: list[dict[str, Any]] = []
     stats = asyncio.run(live.run_live(pairs, records.append, now_us() + int(seconds * 1e6), check_s=3600.0))
     return records, stats, fetched
@@ -183,3 +191,39 @@ def test_stop_hook_ends_the_session_early(monkeypatch: pytest.MonkeyPatch) -> No
         live.run_live(["btcusd"], records.append, started + 8_000_000, stop=lambda: len(records) >= 1)
     )
     assert now_us() - started < 4_000_000 and stats["connections"] == 1 and len(records) == 1
+
+
+def test_a_message_the_parser_refuses_is_recorded_behind_a_gap_and_the_pair_resyncs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = FakeWS(
+        [
+            *(ack(f"live_{k}_{p}") for p in ("btcusd", "ethusd") for k in ("orders", "trades")),
+            order("e1", "e0"),
+            order("e2", "e1", price="49744.61063961"),  # 8 decimals on a 2-decimal pair
+            order("e3", "e2"),
+            order("x1", "x0", "ethusd"),
+        ]
+    )
+    records, stats, fetched = run(monkeypatch, [ws], ["btcusd", "ethusd"])
+    got = [x for x in shape(records) if x[0] != "rest"][4:]
+    assert got == [
+        ("ws", None, "e1"),
+        ("gap", "btcusd", "parse_error"),
+        ("ws", None, "e2"),  # still recorded, so the raw record stays whole
+        ("ws", None, "e3"),
+        ("ws", None, "x1"),
+    ]
+    assert sorted(fetched) == ["btcusd", "btcusd", "ethusd"]
+    assert stats["parse_errors"] == 1 and stats["chain_breaks"] == 0 and stats["gaps"] == 0
+
+
+def test_a_run_of_refused_messages_does_not_flood_the_rest_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = [order(f"e{i + 1}", f"e{i}", price="1.23456") for i in range(200)]
+    ws = FakeWS([ack("live_orders_btcusd"), ack("live_trades_btcusd"), *bad])
+    # each snapshot round takes 0.1 s here; the 200 messages arrive within a few milliseconds
+    records, stats, fetched = run(monkeypatch, [ws], ["btcusd"], seconds=0.6, sync_waits=(0.1,))
+    assert stats["parse_errors"] == 200
+    assert [x for x in shape(records) if x[0] == "gap"] == [("gap", "btcusd", "parse_error")] * 200
+    # the round in flight when they arrived, and one more after it: 2 snapshots, not 201
+    assert fetched == ["btcusd"] * 2 and stats["snapshots"] == 2

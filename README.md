@@ -106,19 +106,44 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 115 rules in a copy of
-  HEAD; the test suite fails for all 115. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 149 rules in a copy of
+  HEAD; the test suite fails for all 149. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
   measures). 33 are forward-test rules: the live client (gap line and new snapshot on a
   missed message, new chain per connection, stop hook), the missed-message chain, the scorer
   (bps, fees, paired-session gaps, each markout horizon, session selection, killed sessions,
-  the interval, feed pooling) and the grader (inclusive bounds, missing value, identity). 13 are phase 2 rules:
-  the fair-value plug-in, the feature clock, the fit window and the scorer's comparison with
-  the plain-mid twin. 20 are recorder rules: each guard (battery, unknown power, closed lid,
+  the interval, feed pooling) and the grader (inclusive bounds, missing value, identity). 28 are the rules for market orders,
+  exchange-time order and refused messages (next item). 19 are phase 2 rules:
+  the fair-value plug-in, the feature clock, the fit window, the scorer's comparison with
+  the plain-mid twin, and the offline reader giving features the event order a session gets. 20 are recorder rules: each guard (battery, unknown power, closed lid,
   free-disk floor, store cap and their default values), sleep handling, file rotation, and the
   coverage record of a span that never ended.
+- **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
+  not a result). Each now has a rule, tests and mutants.
+  - *Prints arrive late.* Prints and order messages come on two channels. 1,613 of 5,540
+    BTC/USD prints (29.1%) and 386 of 1,662 ETH/USD prints (23.2%) arrived after order
+    messages with a later exchange timestamp: 8 to 9 ms late at the median, 168 ms at most.
+    In arrival order a level model sees the level shrink, then the print, and counts one
+    execution twice (in the test, 3 lots where 1 traded); the order-level model matches the
+    print to the order it hit and is unaffected. The session now holds events 500 ms and
+    feeds every model in exchange-time order, prints first inside a timestamp. Replayed
+    through the fixed code, the same hours give no event out of place (0 of 3,474,193), no
+    book anomaly, and 16 of 16 book checks exact; in arrival order 29,100 events are out of
+    place and the book counts 8 anomalies. Back-of-queue fills, arrival order to exchange
+    order (one run, development data): 3,515 to 3,461 on BTC/USD and 5,390 to 5,382 on
+    ETH/USD for the touch-joining strategy; 656 to 573 and 1,043 to 915 for the
+    Avellaneda-Stoikov one. Pro-rata on BTC/USD moved the other way (5,556 to 6,126).
+  - *Market orders.* 36 orders were market orders (subtypes 1 and 2), each created and
+    deleted inside one microsecond. A buy by value is created with size 0 at 999999999.00,
+    and its prints were capped by that size of 0 when its order lines came first: no fill
+    for a paper ask it traded through. They are no longer capped.
+  - *One message ended a session.* A market order's delete line carries its average
+    execution price, with 8 decimals on a 2-decimal pair. The parser raised, and both pilot
+    sessions on hosted runners ended on the same message. A deleted order's price is never
+    used: it is rounded and counted. Any other message the parser refuses now resets its
+    pair (gap, new snapshot) instead of ending the session, and is counted.
 - **Order types on real data** (one 6-minute recording, 2026-12-24, local, not a result). Of
   3,658 orders created and deleted whole in one microsecond with no print, 3,030 were
   immediate-or-cancel orders that reached no real order and 628 were maker-or-cancel. Of
@@ -186,8 +211,17 @@ delay histogram, book-check match rates). It never contains prices, order ids or
 - **Order types come from the feed's `order_subtype`.** The meanings of 4, 5 and 6 were read
   from excerpts of Bitstamp's WebSocket page and from the REST page's description of
   maker-or-cancel orders ("In case it would be, the order is cancelled"), and they match
-  what every such order did in the recording. Other values are rare (1, 8 and 20: 10 of
-  244,010 orders in a reviewer's recordings) and are treated as plain limit orders.
+  what every such order did in the recording. Subtypes 1 and 2 are market orders (36 in the
+  first 2.1 recorded hours), handled by their price: 0 for a sell, 999999999.00 for a buy.
+  Other values are rare (8, 20 and 24: 6 orders in those hours) and are treated as plain
+  limit orders at the price they carry.
+- **Exchange-time order needs the print to arrive within 500 ms** of the order messages
+  around it. The latest seen was 168 ms; a later one is fed out of order and counted
+  (`reorder.late` in the session output). Inside one timestamp the models see the prints
+  first; the venue's own order inside a microsecond is not known.
+- **A market buy by value has no known size.** It fills a paper ask only through its prints
+  at worse prices, each counted in full. If a paper ask would have absorbed more of its value
+  than the real book did at that price, the difference is not modeled.
 - **Re-priced orders were never seen.** The feed allows a resting order to change price; in
   a reviewer's recordings none of 244,010 orders did (changes were executions or size
   reductions). The rules for it (it counts as an incoming order at its new price, once per

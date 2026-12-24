@@ -15,6 +15,9 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+SQR = "src/market_maker/stream.py"
+EV = "src/market_maker/events.py"
+BK = "src/market_maker/book.py"
 LV = "src/market_maker/live.py"
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
@@ -307,14 +310,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "missed message writes a gap line",
         LV,
-        'on_record({"r": now_us(), "c": "gap", "pair": cp, "m": "chain_break"})',
-        "pass",
+        'why = "chain_break" if chain.broke(msg) else None',
+        "why = None if chain.broke(msg) else None",
     ),
     (
         "missed message fetches a new snapshot",
         LV,
-        "if cp is not None and cp in confirmed:\n                                tasks.append(asyncio.create_task(sync_snapshots(cp)))\n                        on_record(",
-        "if False:\n                                tasks.append(asyncio.create_task(sync_snapshots(cp)))\n                        on_record(",
+        "if cp is not None and cp in confirmed:\n                                request_sync(cp)\n                        on_record(",
+        "if False:\n                                request_sync(cp)\n                        on_record(",
     ),
     ("a new connection starts a new chain", LV, "                chain.reset()\n", ""),
     (
@@ -519,6 +522,172 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "pass",
     ),
     ("files rotate", SR, "if r >= self.next_rotate:", "if False:"),
+    # ---- market orders, exchange-time order, refused messages ----
+    (
+        "market buy prints are not capped by a size of 0",
+        E,
+        "size = None if ag is None or ag.size <= 0 else ag.size",
+        "size = None if ag is None else ag.size",
+    ),
+    (
+        "a size-0 market order is held aside",
+        BK,
+        "if ev.oid not in self.orders and ev.qty >= 0 and self.crosses(ev.side, ev.px):",
+        "if ev.oid not in self.orders and ev.qty > 0 and self.crosses(ev.side, ev.px):",
+    ),
+    (
+        "a size-0 market order ends only with its delete",
+        BK,
+        "if ag.qty <= 0:  # a market order created without a size: only its delete ends it\n                return",
+        "if False:\n                return",
+    ),
+    (
+        "a deleted order's off-grid price is rounded",
+        W,
+        'px, exact = spec.px_nearest(str(data["price_str"]))',
+        'px, exact = spec.px(str(data["price_str"])), True',
+    ),
+    (
+        "an off-grid delete price is flagged",
+        EV,
+        "return int(whole), scaled == whole",
+        "return int(whole), True",
+    ),
+    (
+        "a created order's off-grid price is refused",
+        EV,
+        "if scaled != scaled.to_integral_value():\n        raise ValueError",
+        "if False:\n        raise ValueError",
+    ),
+    (
+        "parse check covers our channels only",
+        W,
+        "if pair is None or pair not in specs:\n        return True\n    try:",
+        "if pair is None:\n        return True\n    try:",
+    ),
+    (
+        "parse check catches a refused message",
+        W,
+        "    except PARSE_ERRORS:\n        return False\n    return True",
+        "    except PARSE_ERRORS:\n        return True\n    return True",
+    ),
+    (
+        "reorder: exchange-time order",
+        SQR,
+        "heapq.heappush(self._heap, (ev.ts, 0 if isinstance(ev, Trade) else 1, self._seq, r, ev))",
+        "heapq.heappush(self._heap, (self._seq, 0 if isinstance(ev, Trade) else 1, self._seq, r, ev))",
+    ),
+    (
+        "reorder: prints first inside a timestamp",
+        SQR,
+        "(ev.ts, 0 if isinstance(ev, Trade) else 1, self._seq, r, ev)",
+        "(ev.ts, 1, self._seq, r, ev)",
+    ),
+    (
+        "reorder: holds for the whole window",
+        SQR,
+        "self._heap[0][3] + self.hold_us <= r",
+        "self._heap[0][3] + self.hold_us // 2 <= r",
+    ),
+    (
+        "reorder: counts an event that missed its place",
+        SQR,
+        'self.stats["late"] += 1  # its place in exchange time had already gone by',
+        "pass",
+    ),
+    (
+        "reorder: counts moved events",
+        SQR,
+        'self.stats["moved"] += 1  # released after an event that arrived later',
+        "pass",
+    ),
+    ("sequencer drops an event older than its snapshot", SQR, "if ev.ts < self.snap_ts:", "if False:"),
+    (
+        "sequencer keeps an event at the snapshot's own time",
+        SQR,
+        "if ev.ts < self.snap_ts:",
+        "if ev.ts <= self.snap_ts:",
+    ),
+    ("session holds events for reorder_ms", SE, "Reorder(round(cfg.reorder_ms * 1000))", "Reorder(0)"),
+    ("reorder_ms default is 500", C, "reorder_ms: float = 500.0", "reorder_ms: float = 0.0"),
+    (
+        "a refused message resets its pair",
+        SE,
+        'ev, refused = Gap(0, "parse_error"), True',
+        "ev, refused = None, True",
+    ),
+    ("a refused message is counted", SE, "self.parse_errors[pair] += 1", "pass"),
+    (
+        "a refused message is not a client gap",
+        SE,
+        "if isinstance(ev, Gap) and not refused:",
+        "if isinstance(ev, Gap):",
+    ),
+    ("off-grid delete prices are counted", SE, "self.off_grid_deletes[p] += 1", "pass"),
+    (
+        "held events go ahead of a gap",
+        SE,
+        "for held, arrived in self.reorder[p].release(None):\n                    self._apply(p, held, arrived)",
+        "for held, arrived in ():\n                    self._apply(p, held, arrived)",
+    ),
+    (
+        "session end releases held events",
+        SE,
+        '    def close(self, reason: str = "end") -> dict[str, Any]:\n        self._release(None)',
+        '    def close(self, reason: str = "end") -> dict[str, Any]:\n        pass',
+    ),
+    ("client: a refused message writes a gap line", LV, 'why = "parse_error"\n', "why = None\n"),
+    ("client: a refused message is counted", LV, 'stats["parse_errors"] += 1', "pass"),
+    ("client: one snapshot round in flight per pair", LV, "if t is not None and not t.done():", "if False:"),
+    (
+        "client: one more round after a running one",
+        LV,
+        "again.add(pair)  # one more round when the running one ends",
+        "pass",
+    ),
+    (
+        "a size-0 market order never rests",
+        BK,
+        "if o.qty <= 0:  # a market order still open when its timestamp ends: nothing to rest\n                self.anomalies",
+        "if False:\n                self.anomalies",
+    ),
+    # ---- offline stream (features) = the session's stream ----
+    (
+        "offline stream holds events like a session",
+        SQR,
+        "held = {p: Reorder(hold_us) for p in specs}",
+        "held = {p: Reorder(0) for p in specs}",
+    ),
+    (
+        "offline stream: held events go ahead of a gap",
+        SQR,
+        "for waiting, _ in held[p].release(None):\n                        yield p, waiting",
+        "for waiting, _ in ():\n                        yield p, waiting",
+    ),
+    (
+        "offline stream: a refused message resets its pair",
+        SQR,
+        'ev = Gap(0, "parse_error")\n        if ev is None:',
+        "ev = None\n        if ev is None:",
+    ),
+    (
+        "offline stream releases what is due before the next record",
+        SQR,
+        'r = int(rec["r"])\n        yield from due(r)',
+        'r = int(rec["r"])',
+    ),
+    (
+        "offline stream ends by releasing held events",
+        SQR,
+        "        yield from due(r)\n    yield from due(None)",
+        "        yield from due(r)",
+    ),
+    (
+        "features read the session's event order",
+        FE,
+        "hold_us = round(Config().reorder_ms * 1000)",
+        "hold_us = 0",
+    ),
 ]
 
 
