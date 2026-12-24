@@ -106,8 +106,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 95 rules in a copy of
-  HEAD; the test suite fails for all 95. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 115 rules in a copy of
+  HEAD; the test suite fails for all 115. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -116,7 +116,9 @@ work; it applies the same question to a live crypto venue whose public feed is o
   (bps, fees, paired-session gaps, each markout horizon, session selection, killed sessions,
   the interval, feed pooling) and the grader (inclusive bounds, missing value, identity). 13 are phase 2 rules:
   the fair-value plug-in, the feature clock, the fit window and the scorer's comparison with
-  the plain-mid twin.
+  the plain-mid twin. 20 are recorder rules: each guard (battery, unknown power, closed lid,
+  free-disk floor, store cap and their default values), sleep handling, file rotation, and the
+  coverage record of a span that never ended.
 - **Order types on real data** (one 6-minute recording, 2026-12-24, local, not a result). Of
   3,658 orders created and deleted whole in one microsecond with no print, 3,030 were
   immediate-or-cancel orders that reached no real order and 628 were maker-or-cancel. Of

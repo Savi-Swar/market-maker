@@ -224,7 +224,9 @@ sign-offs to Savi.
   `market-maker coverage` reports hours recorded per UTC day and every gap with its cause
   (battery, lid, sleep, disk, error). Rows never cross a gap (each span is its own segment),
   and the held-out window is chosen as whole spans, so no test window straddles a gap. The
-  coverage table is published with the result.
+  coverage table is published with the result. A span that never ended cleanly (process
+  killed, power lost) is counted only up to its last closed hourly file, with the reason
+  `unterminated`; whatever its last, partly written file holds is not counted or used.
 - Savi: ______
 
 ### D-21 Economic test (S)
