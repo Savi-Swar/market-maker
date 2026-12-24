@@ -246,7 +246,7 @@ def test_feed_health_pools_book_checks_and_keeps_the_worst_id_overlap(tmp_path: 
 def test_feed_health_pools_event_order_and_refused_messages(tmp_path: Path) -> None:
     ag = {"naive/l3": agent(100, 1)}
     files = [
-        write_session(tmp_path / "a.jsonl", ag, reorder=(1_000_000, 8_000, 0), refused=0, off_grid=1),
+        write_session(tmp_path / "a.jsonl", ag, reorder=(1_000_000, 8_000, 2), refused=1, off_grid=1),
         write_session(
             tmp_path / "b.jsonl", ag, started=2000, reorder=(3_000_000, 12_000, 6), refused=2, off_grid=2
         ),
@@ -254,8 +254,8 @@ def test_feed_health_pools_event_order_and_refused_messages(tmp_path: Path) -> N
     out = score([s for s in map(load_session, files) if s], reps=10)
     feed = out["feed"]["btcusd"]
     assert abs(feed["reordered_frac"] - 20_000 / 4_000_000) < 1e-15
-    assert feed["out_of_order"] == 6 and abs(feed["out_of_order_per_million"] - 1.5) < 1e-12
-    assert (feed["parse_errors"], feed["off_grid_delete_prices"]) == (2, 3)
+    assert feed["out_of_order"] == 8 and abs(feed["out_of_order_per_million"] - 2.0) < 1e-12
+    assert (feed["parse_errors"], feed["off_grid_delete_prices"]) == (3, 3)
     g = grade(
         out,
         {
@@ -265,9 +265,9 @@ def test_feed_health_pools_event_order_and_refused_messages(tmp_path: Path) -> N
                     "kind": "feed",
                     "pair": "btcusd",
                     "metric": "out_of_order_per_million",
-                    "hi": 1.5,
+                    "hi": 2.0,
                 },
-                {"id": "refused", "kind": "feed", "pair": "btcusd", "metric": "parse_errors", "hi": 1},
+                {"id": "refused", "kind": "feed", "pair": "btcusd", "metric": "parse_errors", "hi": 2},
             ]
         },
     )
