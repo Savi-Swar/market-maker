@@ -26,3 +26,8 @@ secrets*
 # Tooling
 .claude/worktrees/
 .DS_Store
+
+# Phase 2 derived rows (market data): local only
+*.npz
+*.npy
+*.parquet

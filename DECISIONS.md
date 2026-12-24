@@ -175,7 +175,8 @@ sign-offs to Savi.
 ### D-17 Prediction target (S)
 
 - **Proposed:** the sign and size of the mid-price change over 1 s, 10 s and 60 s after each
-  event-time sample, in bps; mid = (best bid + best ask) / 2 from the rebuilt L3 book.
+  sample, in bps; mid = (best bid + best ask) / 2 from the rebuilt L3 book; samples every
+  200 ms of exchange time (`features.py`), each using only events before it.
 - **Alternatives:** microprice change; classify up/flat/down with a dead band; sample on a
   clock (every 100 ms) instead of on events.
 - Savi: ______

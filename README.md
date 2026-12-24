@@ -60,7 +60,10 @@ window only. The measured question: plugged into the same quoting strategy as it
 does the model cut the adverse-selection component against the plain mid or the microprice? It
 is scored in the same forward test with its own frozen prediction. Reported: out-of-sample
 accuracy or R² with error bars, the adverse-selection change in USD per fill, and any decay over
-the weeks. Feature and model choices are Savi's (DECISIONS.md D-17 to D-21).
+the weeks. Feature and model choices are Savi's (DECISIONS.md D-17 to D-21). Built so far:
+the causal feature and label builder (`features.py`, tested for causality by rewriting the
+future) and the ridge and logistic baselines on a purged time split (`ml.py`); no model has
+been trained on real data yet.
 
 Related: [exchange-engine](https://github.com/Savi-Swar/exchange-engine) project 2 grades
 backtest fill simulators against Nasdaq ITCH's true queue. This repo does not repeat that

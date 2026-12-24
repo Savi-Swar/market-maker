@@ -89,6 +89,59 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_features(args: argparse.Namespace) -> int:
+    """Phase 2 rows from a local recording; the output is market data and stays local."""
+    import numpy as np
+
+    from market_maker.bitstamp import PAIRS, parse_record
+    from market_maker.events import Gap
+    from market_maker.features import FeatureBuilder, FeatureConfig, Row, feature_names, label_names
+    from market_maker.ml import to_arrays
+    from market_maker.stream import Sequencer
+
+    cfg = FeatureConfig(sample_us=int(args.sample_ms * 1000))
+    specs = {p: PAIRS[p] for p in args.pairs}
+    seqs = {p: Sequencer() for p in args.pairs}
+    builders = {p: FeatureBuilder(cfg) for p in args.pairs}
+    rows: dict[str, list[Row]] = {p: [] for p in args.pairs}
+    for rec in read_records(args.path):
+        if rec["c"] == "check":
+            continue
+        pair, ev = parse_record(rec, specs)
+        if ev is None:
+            continue
+        targets = list(specs) if (pair is None and isinstance(ev, Gap)) else [pair]
+        for p in targets:
+            if p is not None and p in seqs:
+                for e in seqs[p].push(ev):
+                    rows[p] += builders[p].push(e)
+    for p in args.pairs:
+        rows[p] += builders[p].finish()
+        x, y, ts, seg = to_arrays(rows[p])
+        out = Path(args.out_dir) / f"{p}.npz"
+        np.savez_compressed(
+            out, x=x, y=y, ts=ts, seg=seg, x_names=feature_names(cfg), y_names=label_names(cfg)
+        )
+        print(f"{p}: {len(ts)} rows, {x.shape[1]} features, stats {builders[p].stats} -> {out.name}")
+    return 0
+
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    import numpy as np
+
+    from market_maker.ml import evaluate
+
+    d = np.load(args.path)
+    ts = d["ts"]
+    split = int(args.split_unix * 1e6) if args.split_unix else int(np.quantile(ts, args.split_frac))
+    gap = int(args.gap_s * 1e6)
+    out = evaluate(
+        d["x"], d["y"], ts, split, gap, [str(n) for n in d["y_names"]], int(args.block_s * 1e6), args.reps
+    )
+    print(json.dumps(out, indent=1))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="market-maker", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -116,6 +169,20 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--out", default=None)
     sc.add_argument("--bands", default=None, help="frozen bands JSON to grade against")
     sc.set_defaults(fn=cmd_score)
+    fe = sub.add_parser("features", help="phase 2: feature/label rows from a local recording (local only)")
+    fe.add_argument("path")
+    fe.add_argument("--out-dir", required=True)
+    fe.add_argument("--pairs", nargs="+", default=list(Config().pairs))
+    fe.add_argument("--sample-ms", type=float, default=200.0)
+    fe.set_defaults(fn=cmd_features)
+    bl = sub.add_parser("baseline", help="phase 2: ridge + logistic baselines on a time split")
+    bl.add_argument("path", help=".npz from `features`")
+    bl.add_argument("--split-unix", type=float, default=None, help="test starts here (default: --split-frac)")
+    bl.add_argument("--split-frac", type=float, default=0.7)
+    bl.add_argument("--gap-s", type=float, default=120.0, help="longest horizon + longest window")
+    bl.add_argument("--block-s", type=float, default=3600.0)
+    bl.add_argument("--reps", type=int, default=1000)
+    bl.set_defaults(fn=cmd_baseline)
     args = ap.parse_args(argv)
     return int(args.fn(args))
 
