@@ -572,22 +572,16 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     ("scorer: net P&L subtracts fees", SC, "_bps(pre - fee, notional)", "_bps(pre + fee, notional)"),
     (
-        "scorer: gap over the sessions that ran both",
-        SC,
-        "both = [s for s in sessions if name in s.agents.get(pair, {}) and ref in s.agents.get(pair, {})]",
-        "both = list(sessions)",
-    ),
-    (
         "scorer: fill ratio is model over L3",
         SC,
-        '"fill_ratio": None if n_ref <= 0 else n_m / n_ref,',
-        '"fill_ratio": None if n_ref <= 0 else n_ref / max(n_m, 1e-9),',
+        '"fill_ratio": n / bn if bn > 0 else None,',
+        '"fill_ratio": bn / n if n > 0 else None,',
     ),
     (
         "scorer: P&L gap sign",
         SC,
-        '"pnl_gap_bps": _bps(p_m - p_ref, n_ref),',
-        '"pnl_gap_bps": _bps(p_ref - p_m, n_ref),',
+        '"pnl_gap_bps": _bps(pnl - bpnl, bn),',
+        '"pnl_gap_bps": _bps(bpnl - pnl, bn),',
     ),
     (
         "scorer: each markout horizon reads its own sum",
@@ -1277,18 +1271,6 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     ("bootstrap: half the replicates are enough", SC, "if len(vals) < reps // 2:", "if len(vals) < reps:"),
     (
-        "bootstrap: fill ratio is model over reference",
-        SC,
-        '"fill_ratio": gn / rn if rn > 0 else None,',
-        '"fill_ratio": rn / gn if gn > 0 else None,',
-    ),
-    (
-        "bootstrap: gap is over the reference notional",
-        SC,
-        '"pnl_gap_bps": _bps(gp - rp, rn),',
-        '"pnl_gap_bps": _bps(gp - rp, gn),',
-    ),
-    (
         "bootstrap: adverse selection is its own sum",
         SC,
         '"adverse_60s_bps": _bps(adv60, notional),',
@@ -1317,18 +1299,6 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         SC,
         "        for i in sample:",
         "        for i in sample[:1]:",
-    ),
-    (
-        "bootstrap: gap notional only with the reference",
-        SC,
-        'float(a["notional_usd"]) if both else 0.0,',
-        'float(a["notional_usd"]),',
-    ),
-    (
-        "bootstrap: gap P&L only with the reference",
-        SC,
-        'float(a["pnl_prefee_usd"]) if both else 0.0,',
-        'float(a["pnl_prefee_usd"]),',
     ),
     (
         "bands: no claims is refused",
@@ -1991,28 +1961,16 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     # ---- scorer: L2 models against L3 truth, component by component ----
     (
-        "L3 comparison has no component deltas",
-        SC,
-        "tw = twin_metrics(sessions, pair, name, ref, idx)",
-        'tw = {"ci95": {}}',
-    ),
-    (
         "L3 comparison against the agent itself",
         SC,
-        "tw = twin_metrics(sessions, pair, name, ref, idx)",
-        "tw = twin_metrics(sessions, pair, name, name, idx)",
+        'return {"ref": ref, **twin_metrics(sessions, pair, name, ref, idx)}',
+        'return {"ref": ref, **twin_metrics(sessions, pair, name, name, idx)}',
     ),
     (
         "L3 comparison's reference is the other strategy",
         SC,
-        "ref = f\"{name.split('/', 1)[0]}/{L3}\"\n    tw = twin_metrics",
-        'ref = ("as" if name.startswith("naive") else "naive") + f"/{L3}"\n    tw = twin_metrics',
-    ),
-    (
-        "L3 comparison has no P&L gap interval",
-        SC,
-        '"ci95": {**tw["ci95"], "pnl_gap_bps": ci["pnl_gap_bps"]},',
-        '"ci95": tw["ci95"],',
+        'ref = f"{name.split(\'/\', 1)[0]}/{L3}"\n    return {"ref"',
+        'ref = ("as" if name.startswith("naive") else "naive") + f"/{L3}"\n    return {"ref"',
     ),
     (
         "spread delta reads the 1 s markout",
@@ -2080,6 +2038,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         SC,
         '    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
         '    out["ci95"] = {k: _interval(vals[DELTA_KEYS[0]], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
+    ),
+    (
+        "P&L gap over the model's notional",
+        SC,
+        '"pnl_gap_bps": _bps(pnl - bpnl, bn),',
+        '"pnl_gap_bps": _bps(pnl - bpnl, n),',
+    ),
+    (
+        "bootstrap reads a session's L3 twin as the agent",
+        SC,
+        "        a = s.agents.get(pair, {}).get(name)\n        if a is None:\n            rows.append((0.0,) * len(_FIELDS))",
+        "        a = s.agents.get(pair, {}).get(f\"{name.split('/', 1)[0]}/l3\")\n        if a is None:\n            rows.append((0.0,) * len(_FIELDS))",
     ),
 ]
 

@@ -129,12 +129,12 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 439 rules in a copy of
-  HEAD; the test suite fails for all 439. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 434 rules in a copy of
+  HEAD; the test suite fails for all 434. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
-  measures). 123 are forward-test rules: the live client (gap line and new snapshot on a
+  measures). 118 are forward-test rules: the live client (gap line and new snapshot on a
   missed message, new chain per connection, stop hook, the 60 s silence rule), the
   missed-message chain, the scorer (bps, fees, paired-session gaps, each component's difference from L3 truth, each markout horizon,
   session selection and its bounds, live sessions only, killed and failed sessions, every
@@ -159,7 +159,7 @@ work; it applies the same question to a live crypto venue whose public feed is o
   every field of the evaluation table and the ridge it is compared with, the checks that a
   model is scored a gap after its training and on its own features, the online window's
   contiguity and age checks, the recorded validation skill, the stated defaults, and each
-  argument of the two commands. 108 of the 439 came from the verifier's own hand mutants (50
+  argument of the two commands. 108 of the 434 came from the verifier's own hand mutants (50
   on the phase 2 and recorder rules, 27 of which had survived my tests; 58 on the sequence
   model, taken from a list of 62 of which 33 had survived).
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,

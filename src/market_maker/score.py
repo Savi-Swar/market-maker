@@ -176,21 +176,6 @@ def agent_metrics(sessions: Sequence[Session], pair: str, name: str) -> dict[str
     return m
 
 
-def gap_metrics(sessions: Sequence[Session], pair: str, name: str) -> dict[str, float | None]:
-    """Gap of ``strategy/model`` against ``strategy/l3`` (same strategy, same sessions)."""
-    strat = name.split("/", 1)[0]
-    ref = f"{strat}/{L3}"
-    both = [s for s in sessions if name in s.agents.get(pair, {}) and ref in s.agents.get(pair, {})]
-    n_ref = _sum(both, pair, ref, "notional_usd")
-    n_m = _sum(both, pair, name, "notional_usd")
-    p_ref = _sum(both, pair, ref, "pnl_prefee_usd")
-    p_m = _sum(both, pair, name, "pnl_prefee_usd")
-    return {
-        "fill_ratio": None if n_ref <= 0 else n_m / n_ref,
-        "pnl_gap_bps": _bps(p_m - p_ref, n_ref),
-    }
-
-
 def resamples(n: int, reps: int = 2000, seed: int = 20261224) -> list[list[int]]:
     """Session indices for each bootstrap replicate; shared by every statistic."""
     rng = random.Random(seed)
@@ -212,24 +197,17 @@ _FIELDS = (
     "spread",
     "adv60",
     "inv",
-    "gap_notional",  # the model's sums over the sessions that also ran its L3 reference:
-    "gap_pnl",  # the same sessions gap_metrics uses, so the interval is the point's interval
-    "ref_notional",
-    "ref_pnl",
 )
 
 
 def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float, ...]]:
-    """Per-session sums for ``name`` and its L3 reference (zeros where an agent is missing)."""
-    ref = f"{name.split('/', 1)[0]}/{L3}"
+    """Per-session sums for ``name`` (zeros where it did not run)."""
     rows = []
     for s in sessions:
-        ag = s.agents.get(pair, {})
-        a, r = ag.get(name), ag.get(ref)
+        a = s.agents.get(pair, {}).get(name)
         if a is None:
             rows.append((0.0,) * len(_FIELDS))
             continue
-        both = r is not None
         rows.append(
             (
                 float(a["notional_usd"]),
@@ -239,25 +217,19 @@ def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float
                 float(a["spread_usd"]),
                 float(a["adverse_usd"]["60"]),
                 float(a["inventory_usd"]),
-                float(a["notional_usd"]) if both else 0.0,
-                float(a["pnl_prefee_usd"]) if both else 0.0,
-                float(r["notional_usd"]) if r is not None else 0.0,
-                float(r["pnl_prefee_usd"]) if r is not None else 0.0,
             )
         )
     return rows
 
 
 def _stats(tot: Sequence[float]) -> dict[str, float | None]:
-    notional, fills, hours, pnl, spread, adv60, inv, gn, gp, rn, rp = tot
+    notional, fills, hours, pnl, spread, adv60, inv = tot
     return {
         "pnl_prefee_bps": _bps(pnl, notional),
         "spread_bps": _bps(spread, notional),
         "adverse_60s_bps": _bps(adv60, notional),
         "inventory_bps": _bps(inv, notional),
         "fills_per_hour": fills / hours if hours > 0 else None,
-        "fill_ratio": gn / rn if rn > 0 else None,
-        "pnl_gap_bps": _bps(gp - rp, rn),
     }
 
 
@@ -284,7 +256,6 @@ def bootstrap_agent(
 
 
 CI_KEYS = ("pnl_prefee_bps", "spread_bps", "adverse_60s_bps", "inventory_bps", "fills_per_hour")
-GAP_KEYS = ("fill_ratio", "pnl_gap_bps")
 
 
 def base_agent(name: str) -> str | None:
@@ -296,7 +267,8 @@ def base_agent(name: str) -> str | None:
 
 # a model against another agent of the same strategy, over the sessions that ran both:
 # per-component differences in bps of each one's own notional (positive = the model's
-# component is higher, i.e. it lost less to it), and the ratio of filled notional
+# component is higher, i.e. it lost less to it), the ratio of filled notional, and the
+# P&L gap in bps of the other agent's notional
 DELTA_KEYS = (
     "spread_bps_delta",
     "adverse_1s_bps_delta",
@@ -306,6 +278,7 @@ DELTA_KEYS = (
     "pnl_prefee_bps_delta",
     "adverse_60s_usd_per_fill_delta",
     "fill_ratio",
+    "pnl_gap_bps",
 )
 BASE_KEYS = DELTA_KEYS
 _TWIN_SUMS = 8  # notional, fills, spread, adverse 1 s, 10 s, 60 s, inventory, pre-fee P&L
@@ -343,6 +316,7 @@ def _delta_stats(tot: Sequence[float]) -> dict[str, float | None]:
         "adverse_60s_usd_per_fill_delta": a60 / f - ba60 / bf if f > 0 and bf > 0 else None,
         # as in the L3 gap, a ratio of filled notional (not of fill counts)
         "fill_ratio": n / bn if bn > 0 else None,
+        "pnl_gap_bps": _bps(pnl - bpnl, bn),
     }
 
 
@@ -382,19 +356,10 @@ def base_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[li
 
 
 def l3_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[list[int]]) -> dict[str, Any]:
-    """``name`` against L3 truth for the same strategy: the notional gap and P&L gap
-    (``gap_metrics``) and every component's difference (``twin_metrics``). The fill ratio is
-    the same number both ways (point and interval); the P&L gap's interval comes from
-    ``bootstrap_agent``."""
+    """``name`` against L3 truth for the same strategy (``twin_metrics``): the ratio of filled
+    notional, the P&L gap in bps of L3's notional, and every component's difference."""
     ref = f"{name.split('/', 1)[0]}/{L3}"
-    tw = twin_metrics(sessions, pair, name, ref, idx)
-    ci = bootstrap_agent(sessions, pair, name, idx)
-    return {
-        "ref": ref,
-        **{k: v for k, v in tw.items() if k != "ci95"},
-        **gap_metrics(sessions, pair, name),
-        "ci95": {**tw["ci95"], "pnl_gap_bps": ci["pnl_gap_bps"]},
-    }
+    return {"ref": ref, **twin_metrics(sessions, pair, name, ref, idx)}
 
 
 def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
