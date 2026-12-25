@@ -2009,8 +2009,17 @@ def main() -> int:
         survivors = []
         # arguments: run only the mutants of source files whose path contains one of them
         # (for working on one module; the claim in the README is the whole list)
-        only = sys.argv[1:]
+        # (for working on one module; the claim in the README is the whole list). An argument
+        # K/N keeps every N-th of those, starting at the K-th: parts for runners with a time limit.
+        args = sys.argv[1:]
+        slices = [a for a in args if re.fullmatch(r"\d+/\d+", a)]
+        only = [a for a in args if a not in slices]
         chosen = [m for m in MUTANTS if not only or any(o in m[1] for o in only)]
+        for sl in slices:
+            k, n = (int(v) for v in sl.split("/"))
+            if not 1 <= k <= n:
+                raise SystemExit(f"bad part {sl}")
+            chosen = chosen[k - 1 :: n]
         for name, rel, old, new in chosen:
             path = work / rel
             pristine = path.read_text()
@@ -2052,13 +2061,18 @@ def main() -> int:
                 print(f"ERROR  {name}: tests were skipped", flush=True)
                 survivors.append(name)
                 continue
-            failed = [ln.split(" - ")[0] for ln in p.stdout.splitlines() if ln.startswith("FAILED")]
+            # a kill by a fixture that raises shows as "ERROR tests/...", not "FAILED"
+            failed = [
+                ln.split(" - ")[0]
+                for ln in p.stdout.splitlines()
+                if ln.startswith(("FAILED", "ERROR tests/"))
+            ]
             if p.returncode == 0:
                 survivors.append(name)
                 print(f"SURVIVED  {name}", flush=True)
             else:
                 print(f"killed    {name}  ({failed[0] if failed else 'rc=' + str(p.returncode)})", flush=True)
-        part = "" if len(chosen) == len(MUTANTS) else f" (subset of {len(MUTANTS)}: {' '.join(only)})"
+        part = "" if len(chosen) == len(MUTANTS) else f" (subset of {len(MUTANTS)}: {' '.join(args)})"
         print(f"killed {len(chosen) - len(survivors)} of {len(chosen)}{part}")
         return 1 if survivors else 0
 

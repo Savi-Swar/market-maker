@@ -269,14 +269,26 @@ sign-offs to Savi.
   A gap of at least the longest horizon (60 s) plus the longest feature window between windows;
   features use only events before the sample time; normalization fitted on training data
   only.
-- **Enforced in code (added 2026-12-25, after the verifier's read of PR 3):** `baseline`,
-  `fit-linear`, `fit-seq` and `eval-seq` refuse a gap under the longest horizon plus the longest window of the features
+- **Enforced in code (added 2026-12-25, after the verifier's read of PR 3):** `baseline` and
+  `fit-linear` refuse a gap under the longest horizon plus the longest window of the features
   file they read (120 s for the defaults); a split never shares a row, whatever the gap. The
   development window's cut applies to labels: a row trains the model only if its label is
   read at or before the cut (`ts + horizon <= cut`; the sequence model, trained on every
   horizon at once, uses the longest), so nothing the book does after the cut moves the model. The model file records the cut, the horizon, the gap and the last label
   time. A label is the mid in force at its due time; if the book has no mid then (one side
   empty), the row is dropped and counted (`dropped_no_mid`), never filled from a later mid.
+- **The sequence model's gap (added 2026-12-25, after the verifier's read of PR 4):** a row
+  of that model reads its last `window` samples, each with its own feature windows, so its
+  smallest gap is the longest horizon + the longest feature window + (`window` - 1) samples:
+  129.8 s for the defaults (60 s + 60 s + 49 samples), and `fit-seq` and `eval-seq` default
+  to 130 s. The same gap is used in three places and refused when smaller: between the rows
+  the model is fitted on and its validation rows; between the model's last training row and
+  the split it is scored at (`eval-seq` refuses a model trained closer than that, so train
+  with `--until-unix` at or before split - gap + longest horizon); and for the ridge it is
+  compared with. That ridge is the one `baseline` fits: standardized on the rows a gap before
+  the split, penalty chosen by walk-forward inside them. `eval-seq` also refuses a features
+  file that is not the model's (other feature names, another feature config) and rows out of
+  time order.
 - **Coverage (added 2026-12-24):** the Mac records only on AC power, so the data has gaps.
   `market-maker coverage` reports hours recorded per UTC day and every gap with its cause
   (battery, lid, sleep, disk, error). Rows never cross a gap (each span is its own segment),
