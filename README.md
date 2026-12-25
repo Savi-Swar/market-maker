@@ -61,7 +61,12 @@ maker with a clean adverse-selection breakdown is a valid result.
   adverse selection at 1 s, 10 s and 60 s, inventory, pre-fee P&L) as a difference in bps of
   each agent's own notional, all with session bootstrap intervals (`score.py`, `vs_l3`).
 - **Forward test.** Prediction bands frozen and pushed before any scored data, a verifier pass
-  on the scorer, a pin tag, then 2 to 4 weeks of live sessions scored once.
+  on the scorer, a pin tag, then 2 to 4 weeks of live sessions scored once. The prediction is
+  [`prereg/forward-1.md`](prereg/forward-1.md) (101 bands, 21 days, code at tag `forward-1`).
+  The bands test sign and order of magnitude, not precision: each edge is a factor of 2 to 4
+  beyond the most extreme pilot value. 4 of them restate others (after fees = before fees minus
+  30 bps) and 1 is an accounting check, so a result is read claim group by claim group, not as
+  a count of passes..
 
 ### Phase 2 (planned): a learned short-horizon fair value
 
@@ -129,18 +134,19 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 446 rules in a copy of
-  HEAD; the test suite fails for all 446. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 460 rules in a copy of
+  HEAD; the test suite fails for all 460. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
-  measures). 130 are forward-test rules: the live client (gap line and new snapshot on a
+  measures). 144 are forward-test rules: the live client (gap line and new snapshot on a
   missed message, new chain per connection, stop hook, the 60 s silence rule), the
   missed-message chain, the scorer (bps, fees, paired-session gaps, each component's difference from L3 truth, each markout horizon,
   session selection and its bounds, live sessions only, killed and failed sessions, every
   bootstrap statistic, the interval, feed pooling, one session per file and per start,
   coverage cut at the window), the command line (each selection argument, the bands file's
-  hash in the output) and the grader (inclusive bounds, missing value, identity, every way
+  hash in the output, and refusing to grade a bands file that is not its pinned version in
+  the manifest: missing, edited, truncated, lengthened, rewritten with a new pin, or pinned for another path) and the grader (inclusive bounds, missing value, identity, every way
   a bands file can be malformed, a claim on something that is not a number). 36 are the rules for
   market orders, exchange-time order, refused messages, and what counts as a usable
   snapshot (next item). 86 are phase 2 rules: the fair-value plug-in, the feature clock and
@@ -159,7 +165,7 @@ work; it applies the same question to a live crypto venue whose public feed is o
   every field of the evaluation table and the ridge it is compared with, the checks that a
   model is scored a gap after its training and on its own features, the online window's
   contiguity and age checks, the recorded validation skill, the stated defaults, and each
-  argument of the two commands. 120 of the 446 came from the verifier's own hand mutants (50
+  argument of the two commands. 120 of the 460 came from the verifier's own hand mutants (50
   on the phase 2 and recorder rules, 27 of which had survived my tests; 58 on the sequence
   model, taken from a list of 62 of which 33 had survived; 12 on the scorer's comparison
   with L3 truth, taken from a list of 13 of which 3 had survived, one of them equivalent).
@@ -240,8 +246,9 @@ work; it applies the same question to a live crypto venue whose public feed is o
 
 ## Results
 
-None yet. Unscored pilot sessions have run (they check the plumbing and are not results); the
-forward test has not started. This section will hold the scored numbers, against the frozen
+None yet. Three unscored pilot sessions set the bands and are excluded from scoring by name
+(`prereg/forward-1.md`); the scored window starts with the first session at the pinned commit that started after the
+tag was pushed. This section will hold the scored numbers, against the frozen
 bands, when they exist.
 
 ## How to run
