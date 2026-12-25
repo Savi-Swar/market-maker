@@ -247,6 +247,19 @@ sign-offs to Savi.
 - **Proposed:** a linear (ridge) regression and a logistic classifier as baselines, against one
   small sequence model: a DeepLOB-style CNN + LSTM on the last 100 book states, or a small
   transformer. Both sized to train on a laptop or a free runner (no GPU spend).
+- **Built 2026-12-24 (`seqmodel.py`), each default proposed:** a 1-D convolution (16
+  channels, 5 taps) over the last 50 samples (10 s at 200 ms) of the D-18 features, then a
+  GRU (32 units) and a linear head with one output per horizon; about 6,600 weights. Squared
+  error on labels scaled by their training standard deviation; Adam, 8 epochs at most; the
+  last 20% of the development window, after a purge gap, picks the epoch to keep. Training
+  uses PyTorch on a CPU; a session runs the trained model through a numpy forward pass that
+  is tested against PyTorch, so runners need no PyTorch. The input is the hand features, not
+  raw book levels (the DeepLOB input stays the alternative in D-18). A model file records
+  the share of a zero forecast's validation loss that its kept epoch removes (`val_skill`);
+  proposed rule: a model with `val_skill` at or below 0 is reported as such and is not given
+  to a session.
+- **Alternatives:** raw top-10 levels as input; a small transformer in place of the GRU; a
+  longer window; Huber loss for the heavy-tailed labels; classification with a dead band.
 - Savi: ______
 
 ### D-20 Data split and leakage rules (M)
@@ -260,10 +273,22 @@ sign-offs to Savi.
   `fit-linear` refuse a gap under the longest horizon plus the longest window of the features
   file they read (120 s for the defaults); a split never shares a row, whatever the gap. The
   development window's cut applies to labels: a row trains the model only if its label is
-  read at or before the cut (`ts + horizon <= cut`), so nothing the book does after the cut
-  moves the model. The model file records the cut, the horizon, the gap and the last label
+  read at or before the cut (`ts + horizon <= cut`; the sequence model, trained on every
+  horizon at once, uses the longest), so nothing the book does after the cut moves the model. The model file records the cut, the horizon, the gap and the last label
   time. A label is the mid in force at its due time; if the book has no mid then (one side
   empty), the row is dropped and counted (`dropped_no_mid`), never filled from a later mid.
+- **The sequence model's gap (added 2026-12-25, after the verifier's read of PR 4):** a row
+  of that model reads its last `window` samples, each with its own feature windows, so its
+  smallest gap is the longest horizon + the longest feature window + (`window` - 1) samples:
+  129.8 s for the defaults (60 s + 60 s + 49 samples), and `fit-seq` and `eval-seq` default
+  to 130 s. The same gap is used in three places and refused when smaller: between the rows
+  the model is fitted on and its validation rows; between the model's last training row and
+  the split it is scored at (`eval-seq` refuses a model trained closer than that, so train
+  with `--until-unix` at or before split - gap + longest horizon); and for the ridge it is
+  compared with. That ridge is the one `baseline` fits: standardized on the rows a gap before
+  the split, penalty chosen by walk-forward inside them. `eval-seq` also refuses a features
+  file that is not the model's (other feature names, another feature config) and rows out of
+  time order.
 - **Coverage (added 2026-12-24):** the Mac records only on AC power, so the data has gaps.
   `market-maker coverage` reports hours recorded per UTC day and every gap with its cause
   (battery, lid, sleep, disk, error). Rows never cross a gap (each span is its own segment),
@@ -286,7 +311,8 @@ sign-offs to Savi.
   Avellaneda-Stoikov control under the L3 model at the default latency, with its reservation
   price centred on mid + offset. Agents: `as/l3` (mid), `as:micro/l3` (microprice of the best
   quotes; runs in every session from the start, it needs no training) and `as:linear/l3` (the
-  ridge forecast of the 10 s mid move; runs only for a pair with a fitted model). The forecast
+  ridge forecast of the 10 s mid move; runs only for a pair with a fitted model) and
+  `as:seq/l3` (the sequence model's 10 s output, same rule). The forecast
   is clipped to +-5 bps and counts as 0 when its newest feature sample is more than 1 s old.
   The forecast is the move from the mid at the sample time (at most 200 ms earlier on the
   feature clock, 1 s at the limit) and is added to the mid at quote time.

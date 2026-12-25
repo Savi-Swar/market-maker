@@ -76,9 +76,18 @@ ridge and logistic baselines on a purged time split (`ml.py`: the two sides neve
 a gap under the longest horizon plus the longest window is refused, and a row trains a model
 only if its label is read by the end of the development window), and the plug-in
 (`fairvalue.py`): the Avellaneda-Stoikov control centred on the mid, on the microprice
-(`as:micro/l3`, in every session) or on a fitted linear forecast (`as:linear/l3`, once a
-model exists). The online forecast is computed by the same feature code that made the
-training rows, and a test checks the two give identical features and forecasts. No model has
+(`as:micro/l3`, in every session), on a fitted linear forecast (`as:linear/l3`) or on the
+sequence model's forecast (`as:seq/l3`), the last two once a model file exists. The sequence
+model (`seqmodel.py`) is a small convolution + GRU over the last 10 s of feature samples,
+trained with PyTorch and run in sessions by a numpy forward pass that a test holds equal to
+PyTorch's. On synthetic rows whose label depends only on features 3 and 6 samples back it
+reaches R² above 0.6 where a ridge on the current row stays at 0; that shows the code can
+learn a sequence, and says nothing about the market. It is scored beside the same ridge the
+baseline command fits (a test on labels that are linear in the current row holds the two
+ridges equal, and within 0.005 of least squares in R²), on rows at least a gap after its last training
+row, where the gap also counts the model's own 10 s window; a features file made with other
+features or another config is refused. The online forecasts are computed by the same feature code that made the
+training rows, and tests check the two give identical features, windows and forecasts. No model has
 been trained on real data yet. Raw data for it is recorded on one laptop only (never
 published, see D-2) in a compact container, `compact.py`: about 8 bytes per order message
 against about 500 as JSON. Every message is checked to decode back to the original (same
@@ -116,8 +125,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 310 rules in a copy of
-  HEAD; the test suite fails for all 310. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 423 rules in a copy of
+  HEAD; the test suite fails for all 423. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -139,9 +148,16 @@ work; it applies the same question to a live crypto venue whose public feed is o
   event order a session gets. 32 are recorder rules: each guard (battery, unknown power,
   closed lid, free-disk floor, store cap and their default values), sleep handling, file
   rotation, the coverage record of a span that never ended, the container's key-order and
-  repeated-key checks, and a store read taking closed files only, in the order written.
-  50 of the 310 (49 phase 2 rules and 1 recorder rule) came from the verifier's own hand
-  mutants; 27 of those 50 had survived my tests until the verifier ran them.
+  repeated-key checks, and a store read taking closed files only, in the order written. 113 are
+  sequence-model rules: the numpy forward pass against PyTorch, window building, the training
+  cut (applied to the longest label) and validation purge, the smallest allowed gap and each
+  of its three parts, what the scalers and the zero-forecast loss are fitted on, the shuffle,
+  every field of the evaluation table and the ridge it is compared with, the checks that a
+  model is scored a gap after its training and on its own features, the online window's
+  contiguity and age checks, the recorded validation skill, the stated defaults, and each
+  argument of the two commands. 108 of the 423 came from the verifier's own hand mutants (50
+  on the phase 2 and recorder rules, 27 of which had survived my tests; 58 on the sequence
+  model, taken from a list of 62 of which 33 had survived).
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
   not a result). Each now has a rule, tests and mutants.
   - *Prints arrive late.* Prints and order messages come on two channels. 1,613 of 5,540

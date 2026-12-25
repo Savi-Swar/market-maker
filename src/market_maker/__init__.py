@@ -187,6 +187,57 @@ def cmd_fit_linear(args: argparse.Namespace) -> int:
     return 0
 
 
+GAP_HELP = "purge gap: at least the longest horizon + the longest feature window + the model's own window"
+
+
+def cmd_fit_seq(args: argparse.Namespace) -> int:
+    """Train the sequence model on the development window (needs the `train` group)."""
+    import numpy as np
+
+    from market_maker.seqmodel import SeqConfig, fit_seq
+
+    d = np.load(args.path)
+    cfg = SeqConfig(window=args.window, epochs=args.epochs, max_train=args.max_train, threads=args.threads)
+    spec = fit_seq(
+        d["x"],
+        d["y"],
+        d["ts"],
+        d["seg"],
+        int(args.until_unix * 1e6),
+        int(args.gap_s * 1e6),
+        tuple(str(n) for n in d["x_names"]),
+        json.loads(str(d["cfg"])),
+        cfg,
+    )
+    spec.save(args.out)
+    print(json.dumps({"out": args.out, **spec.trained}, indent=1))
+    return 0
+
+
+def cmd_eval_seq(args: argparse.Namespace) -> int:
+    """Score a trained sequence model after a time split, beside a ridge on the same rows."""
+    import numpy as np
+
+    from market_maker.seqmodel import SeqSpec, evaluate_seq
+
+    d = np.load(args.path)
+    out = evaluate_seq(
+        SeqSpec.load(args.model),
+        d["x"],
+        d["y"],
+        d["ts"],
+        d["seg"],
+        int(args.split_unix * 1e6),
+        int(args.gap_s * 1e6),
+        tuple(str(n) for n in d["x_names"]),
+        json.loads(str(d["cfg"])),
+        int(args.block_s * 1e6),
+        args.reps,
+    )
+    print(json.dumps(out, indent=1))
+    return 0
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     """Phase 2 raw recording into the local store, under the AC / lid / disk guards."""
     import signal
@@ -305,6 +356,29 @@ def main(argv: list[str] | None = None) -> int:
     fl.add_argument("--horizon-s", type=float, default=10.0)
     fl.add_argument("--gap-s", type=float, default=120.0)
     fl.set_defaults(fn=cmd_fit_linear)
+    fs = sub.add_parser("fit-seq", help="phase 2: train the sequence model (uv sync --group train)")
+    fs.add_argument("path", help=".npz from `features`")
+    fs.add_argument("--out", required=True, help="model weights (JSON; no market data)")
+    fs.add_argument(
+        "--until-unix",
+        type=float,
+        required=True,
+        help="development window ends here: rows whose labels are read by then",
+    )
+    fs.add_argument("--gap-s", type=float, default=130.0, help=GAP_HELP)
+    fs.add_argument("--window", type=int, default=50)
+    fs.add_argument("--epochs", type=int, default=8)
+    fs.add_argument("--max-train", type=int, default=400_000)
+    fs.add_argument("--threads", type=int, default=0)
+    fs.set_defaults(fn=cmd_fit_seq)
+    es = sub.add_parser("eval-seq", help="phase 2: score a sequence model after a time split")
+    es.add_argument("path", help=".npz from `features`")
+    es.add_argument("--model", required=True)
+    es.add_argument("--split-unix", type=float, required=True)
+    es.add_argument("--gap-s", type=float, default=130.0, help=GAP_HELP)
+    es.add_argument("--block-s", type=float, default=3600.0)
+    es.add_argument("--reps", type=int, default=1000)
+    es.set_defaults(fn=cmd_eval_seq)
     rc = sub.add_parser("record", help="phase 2: record raw lines into the local store (guarded)")
     rc.add_argument("--dir", default="~/Projects/.mm-data", help="outside every git repository")
     rc.add_argument("--days", type=float, default=35.0)

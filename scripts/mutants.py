@@ -9,6 +9,7 @@ exits 1 if any mutant survives.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -20,6 +21,7 @@ SQR = "src/market_maker/stream.py"
 EV = "src/market_maker/events.py"
 BK = "src/market_maker/book.py"
 LV = "src/market_maker/live.py"
+SR = "src/market_maker/store.py"
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
 SE = "src/market_maker/session.py"
@@ -29,8 +31,8 @@ FV = "src/market_maker/fairvalue.py"
 FE = "src/market_maker/features.py"
 ST = "src/market_maker/strategy.py"
 ML = "src/market_maker/ml.py"
-SR = "src/market_maker/store.py"
 SC = "src/market_maker/score.py"
+SQ = "src/market_maker/seqmodel.py"
 CP = "src/market_maker/compact.py"
 RC = "src/market_maker/recorder.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
@@ -230,8 +232,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "forecast not clipped",
         FV,
-        "self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
-        "self._pred = raw",
+        "raw = self.spec.predict(lat[1])\n            self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
+        "raw = self.spec.predict(lat[1])\n            self._pred = raw",
+    ),
+    (
+        "sequence forecast not clipped",
+        FV,
+        "[0, self.col])\n            self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
+        "[0, self.col])\n            self._pred = raw",
     ),
     ("forecast skips standardizing", FV, "w * (v - m) / s for w, v, m, s", "w * v for w, v, m, s"),
     (
@@ -240,7 +248,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        self._live = False\n        self.latest = None",
         "        self._live = False",
     ),
-    ("feature name check dropped", FV, "if tuple(feature_names(cfg)) != spec.names:", "if False:"),
+    (
+        "feature name check dropped",
+        FV,
+        "cfg = spec.feature_config()\n        if tuple(feature_names(cfg)) != spec.names:",
+        "cfg = spec.feature_config()\n        if False:",
+    ),
+    (
+        "sequence feature name check dropped",
+        FV,
+        "cfg = feature_config(spec.features)\n        if tuple(feature_names(cfg)) != spec.names:",
+        "cfg = feature_config(spec.features)\n        if False:",
+    ),
     ("fit reads rows after the cut", ML, "tr = ts + horizon_us <= until_ts", "tr = ts < until_ts + 10**18"),
     ("fit trains on labels read after the cut", ML, "tr = ts + horizon_us <= until_ts", "tr = ts < until_ts"),
     (
@@ -328,6 +347,132 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         'return f"{strat.split(\':\', 1)[0]}/{model}" if ":" in strat else None',
         'return name if ":" in strat else None',
     ),
+    # ---- phase 2: sequence model ----
+    (
+        "window crosses a segment change",
+        SQ,
+        "step_ok = (np.diff(ts) == sample_us) & (np.diff(seg) == 0)",
+        "step_ok = np.diff(ts) == sample_us",
+    ),
+    (
+        "window crosses a missing sample",
+        SQ,
+        "step_ok = (np.diff(ts) == sample_us) & (np.diff(seg) == 0)",
+        "step_ok = np.diff(seg) == 0",
+    ),
+    (
+        "window one sample short",
+        SQ,
+        "return np.flatnonzero(run >= window - 1)",
+        "return np.flatnonzero(run >= window - 2)",
+    ),
+    (
+        "window gathered newest first",
+        SQ,
+        "np.arange(-window + 1, 1)[None, :]",
+        "np.arange(0, -window, -1)[None, :]",
+    ),
+    ("GRU update gate swapped", SQ, "h = (1.0 - u) * n + u * h", "h = u * n + (1.0 - u) * h"),
+    (
+        "GRU reset gate dropped",
+        SQ,
+        "n = np.tanh(gi[:, 2 * hid :] + r * gh[:, 2 * hid :])",
+        "n = np.tanh(gi[:, 2 * hid :] + gh[:, 2 * hid :])",
+    ),
+    ("output not rescaled to bps", SQ, '* a["y_scale"], dtype=np.float64)', ", dtype=np.float64)"),
+    ("training windows past the cut", SQ, "    ends = ends[dev[ends]]\n", ""),
+    (
+        "sequence model trains on labels read after the cut",
+        SQ,
+        "    dev = ts + horizon <= until_ts\n",
+        "    dev = ts < until_ts\n",
+    ),
+    (
+        "sequence model leaves out a label read at the cut",
+        SQ,
+        "    dev = ts + horizon <= until_ts\n",
+        "    dev = ts + horizon < until_ts\n",
+    ),
+    (
+        "fit-seq reads --until-unix in ms",
+        CL,
+        "        int(args.until_unix * 1e6),\n        int(args.gap_s * 1e6),\n        tuple(",
+        "        int(args.until_unix * 1e3),\n        int(args.gap_s * 1e6),\n        tuple(",
+    ),
+    (
+        "fit-seq ignores --gap-s",
+        CL,
+        "        int(args.until_unix * 1e6),\n        int(args.gap_s * 1e6),\n        tuple(",
+        "        int(args.until_unix * 1e6),\n        int(120 * 1e6),\n        tuple(",
+    ),
+    (
+        "fit-seq ignores --window",
+        CL,
+        "SeqConfig(window=args.window, epochs=args.epochs, max_train=args.max_train, threads=args.threads)",
+        "SeqConfig(epochs=args.epochs, max_train=args.max_train, threads=args.threads)",
+    ),
+    (
+        "fit-seq ignores --epochs",
+        CL,
+        "SeqConfig(window=args.window, epochs=args.epochs, max_train=args.max_train, threads=args.threads)",
+        "SeqConfig(window=args.window, max_train=args.max_train, threads=args.threads)",
+    ),
+    (
+        "fit-seq ignores --max-train",
+        CL,
+        "SeqConfig(window=args.window, epochs=args.epochs, max_train=args.max_train, threads=args.threads)",
+        "SeqConfig(window=args.window, epochs=args.epochs, threads=args.threads)",
+    ),
+    (
+        "fit-seq ignores --threads",
+        CL,
+        "SeqConfig(window=args.window, epochs=args.epochs, max_train=args.max_train, threads=args.threads)",
+        "SeqConfig(window=args.window, epochs=args.epochs, max_train=args.max_train)",
+    ),
+    (
+        "eval-seq ignores --block-s",
+        CL,
+        "        int(args.block_s * 1e6),\n        args.reps,\n    )\n    print(json.dumps(out, indent=1))\n    return 0\n\n\ndef cmd_record",
+        "        3_600_000_000,\n        args.reps,\n    )\n    print(json.dumps(out, indent=1))\n    return 0\n\n\ndef cmd_record",
+    ),
+    (
+        "eval-seq ignores --reps",
+        CL,
+        "        int(args.block_s * 1e6),\n        args.reps,\n    )\n    print(json.dumps(out, indent=1))\n    return 0\n\n\ndef cmd_record",
+        "        int(args.block_s * 1e6),\n        1000,\n    )\n    print(json.dumps(out, indent=1))\n    return 0\n\n\ndef cmd_record",
+    ),
+    (
+        "scaler fitted on rows past the cut",
+        SQ,
+        "    dev = ts + horizon <= until_ts\n",
+        "    dev = ts < until_ts + 10**18\n",
+    ),
+    (
+        "validation window not purged",
+        SQ,
+        "fit_ends = ends[ts[ends] < val_start - gap_us]",
+        "fit_ends = ends[ts[ends] < until_ts]",
+    ),
+    ("evaluation accepts a model trained past the split", SQ, "    if until > split_ts:", "    if False:"),
+    (
+        "online window stitches over a hole",
+        FV,
+        "if last - first != (self.spec.window - 1) * self.sample_us:",
+        "if False:",
+    ),
+    (
+        "online window not cleared on a gap",
+        FE,
+        "        if self.history is not None:\n            self.history.clear()",
+        "        if self.history is not None:\n            pass",
+    ),
+    ("sequence model without a model file", C, "if pair in cfg.seq_models:", "if cfg.seq_models:"),
+    (
+        "sequence model reads the wrong output",
+        FV,
+        "self.col = spec.horizons_us.index(horizon_us)",
+        "self.col = 0 * spec.horizons_us.index(horizon_us)",
+    ),
     # ---- third review (2026-12-24): two orders in one timestamp, the book check's measures ----
     (
         "two incoming orders are two crossings",
@@ -364,6 +509,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         SE,
         "for side in (Side.BID, Side.ASK):\n        for px, lvl in ref.levels[side].items():",
         "for side in (Side.BID,):\n        for px, lvl in ref.levels[side].items():",
+    ),
+    (
+        "validation skill is the loss ratio",
+        SQ,
+        '"val_skill": 1.0 - best / zero if zero > 0 else 0.0,',
+        '"val_skill": best / zero if zero > 0 else 0.0,',
     ),
     # ---- forward test: live client, missed-message chain, scorer, grader ----
     (
@@ -1457,6 +1608,387 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "if not isinstance(c.get(k), str) or not c[k]]",
         "if not isinstance(c.get(k), str)]",
     ),
+    # ---- sequence model: the verifier's read of PR 4 (its hand mutants, then the new rules) ----
+    ("window one sample too long", SQ, "np.flatnonzero(run >= window - 1)", "np.flatnonzero(run >= window)"),
+    (
+        "forecast input shape unchecked",
+        SQ,
+        "if windows.ndim != 3 or windows.shape[1] != self.window or windows.shape[2] != len(self.names):",
+        "if False:",
+    ),
+    (
+        "convolution's ReLU dropped",
+        SQ,
+        'c = np.maximum(0.0, np.einsum("ntik,cik->ntc", cols, a["conv_w"]) + a["conv_b"])',
+        'c = np.einsum("ntik,cik->ntc", cols, a["conv_w"]) + a["conv_b"]',
+    ),
+    ("convolution bias dropped", SQ, 'a["conv_w"]) + a["conv_b"])', 'a["conv_w"]))'),
+    ("GRU hidden bias dropped", SQ, 'gh = h @ a["w_hh"].T + a["b_hh"]', 'gh = h @ a["w_hh"].T'),
+    (
+        "head bias dropped",
+        SQ,
+        '(h @ a["head_w"].T + a["head_b"]) * a["y_scale"]',
+        '(h @ a["head_w"].T) * a["y_scale"]',
+    ),
+    ("window mean not subtracted", SQ, 'z = (windows - a["mean"]) / a["scale"]', 'z = windows / a["scale"]'),
+    (
+        "training cut on the shortest label",
+        SQ,
+        "    horizon = max(horizons)\n    need_gap(gap_us, features, c.window)",
+        "    horizon = min(horizons)\n    need_gap(gap_us, features, c.window)",
+    ),
+    (
+        "sequence scaler sees purge rows",
+        SQ,
+        "fit_rows = dev & (ts < val_start - gap_us)",
+        "fit_rows = dev & (ts < val_start)",
+    ),
+    (
+        "fit windows inside the purge gap",
+        SQ,
+        "fit_ends = ends[ts[ends] < val_start - gap_us]",
+        "fit_ends = ends[ts[ends] < val_start]",
+    ),
+    (
+        "validation starts after its first row",
+        SQ,
+        "val_ends = ends[ts[ends] >= val_start]",
+        "val_ends = ends[ts[ends] > val_start]",
+    ),
+    ("label scale from all rows", SQ, "y_sd = y[fit_rows].std(axis=0)", "y_sd = y.std(axis=0)"),
+    (
+        "sequence scaler sees validation rows",
+        SQ,
+        "st = Standardizer.fit(x[fit_rows])",
+        "st = Standardizer.fit(x[dev])",
+    ),
+    ("last epoch kept, not the best", SQ, "if v < best - 1e-9:", "if True:"),
+    (
+        "no shuffle before the max_train cut",
+        SQ,
+        "order = rng.permutation(fit_ends)[: c.max_train]",
+        "order = fit_ends[: c.max_train]",
+    ),
+    (
+        "sequence last label time is the last row's time",
+        SQ,
+        '"last_label_ts": t1 + horizon,',
+        '"last_label_ts": t1,',
+    ),
+    (
+        "zero-forecast loss taken on fit rows",
+        SQ,
+        "zero = float((ys[val_ends] ** 2).mean())",
+        "zero = float((ys[fit_ends] ** 2).mean())",
+    ),
+    ("model trained exactly up to the split refused", SQ, "if until > split_ts:", "if until >= split_ts:"),
+    (
+        "test windows inside the purge gap",
+        SQ,
+        "    ends = ends[te[ends]]\n    out: dict",
+        "    ends = ends[~tr[ends]]\n    out: dict",
+    ),
+    (
+        "comparison ridge scaled on all rows",
+        SQ,
+        "    st = Standardizer.fit(x[tr])\n    tte",
+        "    st = Standardizer.fit(x)\n    tte",
+    ),
+    (
+        "comparison ridge fitted on the first label",
+        SQ,
+        "w, b = ridge_fit(st(x[tr]), y[tr, j], lam)",
+        "w, b = ridge_fit(st(x[tr]), y[tr, 0], lam)",
+    ),
+    ("every horizon scored against the first label", SQ, "yte = y[ends, j]", "yte = y[ends, 0]"),
+    (
+        "model-minus-ridge sign swapped",
+        SQ,
+        '"seq_minus_ridge_r2": r2_vs_zero(yte, sp) - r2_vs_zero(yte, rp),',
+        '"seq_minus_ridge_r2": r2_vs_zero(yte, rp) - r2_vs_zero(yte, sp),',
+    ),
+    (
+        "bootstrap difference is a sum",
+        SQ,
+        "return r2_vs_zero(yte[i], sp[i]) - r2_vs_zero(yte[i], rp[i])",
+        "return r2_vs_zero(yte[i], sp[i]) + r2_vs_zero(yte[i], rp[i])",
+    ),
+    (
+        "sequence hit rate is the ridge's",
+        SQ,
+        '"seq_hit": hit_rate(yte, sp),',
+        '"seq_hit": hit_rate(yte, rp),',
+    ),
+    (
+        "ridge hit rate is the sequence model's",
+        SQ,
+        '"ridge_hit": hit_rate(yte, rp),',
+        '"ridge_hit": hit_rate(yte, sp),',
+    ),
+    (
+        "sequence interval from the ridge's forecasts",
+        SQ,
+        "lambda i, yte=yte, sp=sp: r2_vs_zero(yte[i], sp[i]), block_us, reps",
+        "lambda i, yte=yte, sp=rp: r2_vs_zero(yte[i], sp[i]), block_us, reps",
+    ),
+    (
+        "ridge R2 is the sequence model's",
+        SQ,
+        '"ridge_r2": r2_vs_zero(yte, rp),',
+        '"ridge_r2": r2_vs_zero(yte, sp),',
+    ),
+    ("constant label column scaled by zero", SQ, "y_scale = np.where(y_sd > 0, y_sd, 1.0)", "y_scale = y_sd"),
+    ("label columns not checked against the horizons", SQ, "if y.shape[1] != len(horizons):", "if False:"),
+    (
+        "comparison ridge penalty fixed at 100",
+        SQ,
+        "w, b = ridge_fit(st(x[tr]), y[tr, j], lam)",
+        "w, b = ridge_fit(st(x[tr]), y[tr, j], 100.0)",
+    ),
+    ("comparison train rows count every row", SQ, '"train_rows": int(tr.sum()),', '"train_rows": len(ts),'),
+    ("training seed not set", SQ, "    torch.manual_seed(c.seed)\n", "    pass\n"),
+    ("default channels 8", SQ, "conv_channels: int = 16", "conv_channels: int = 8"),
+    ("default kernel 3", SQ, "kernel: int = 5", "kernel: int = 3"),
+    ("default hidden units 16", SQ, "hidden: int = 32", "hidden: int = 16"),
+    ("default validation share 0.5", SQ, "val_frac: float = 0.2", "val_frac: float = 0.5"),
+    ("default window 5", SQ, "window: int = 50  # samples", "window: int = 5  # samples"),
+    ("default epochs 80", SQ, "epochs: int = 8", "epochs: int = 80"),
+    (
+        "sequence forecast stale at exactly its age limit",
+        FV,
+        "        if ts - w[0] > self.max_age_us:",
+        "        if ts - w[0] >= self.max_age_us:",
+    ),
+    ("sequence forecast never stale", FV, "        if ts - w[0] > self.max_age_us:", "        if False:"),
+    ("sequence forecast recomputed on every call", FV, "if w[0] != self._at:", "if True:"),
+    ("missing window not counted", FV, 'self.stats["no_window"] += 1', 'self.stats["no_window"] += 0'),
+    ("session report keeps the epoch losses", FV, 'if k != "val_mse_by_epoch"', "if True"),
+    (
+        "sequence default clip 50 bps",
+        FV,
+        "max_age_us: int = 1_000_000, clip_bps: float = 5.0\n    ) -> None:\n        cfg = feature_config(spec.features)",
+        "max_age_us: int = 1_000_000, clip_bps: float = 50.0\n    ) -> None:\n        cfg = feature_config(spec.features)",
+    ),
+    (
+        "sequence default age limit 10 s",
+        FV,
+        "max_age_us: int = 1_000_000, clip_bps: float = 5.0\n    ) -> None:\n        cfg = feature_config(spec.features)",
+        "max_age_us: int = 10_000_000, clip_bps: float = 5.0\n    ) -> None:\n        cfg = feature_config(spec.features)",
+    ),
+    (
+        "stale sequence forecast not counted",
+        FV,
+        '            self.stats["stale"] += 1\n            return 0.0\n        if w[0] != self._at:',
+        "            return 0.0\n        if w[0] != self._at:",
+    ),
+    (
+        "clipped forecast not counted",
+        FV,
+        'self.stats["clipped"] += raw != self._pred\n            self._at = w[0]',
+        "self._at = w[0]",
+    ),
+    ("sequence horizon setting ignored", C, "cfg.seq_horizon_s * 1_000_000", "10 * 1_000_000"),
+    ("sequence horizon default 1 s", C, "seq_horizon_s: int = 10", "seq_horizon_s: int = 1"),
+    (
+        "fit-seq default gap",
+        CL,
+        'fs.add_argument("--gap-s", type=float, default=130.0, help=GAP_HELP)',
+        'fs.add_argument("--gap-s", type=float, default=240.0, help=GAP_HELP)',
+    ),
+    (
+        "fit-seq default window",
+        CL,
+        'fs.add_argument("--window", type=int, default=50)',
+        'fs.add_argument("--window", type=int, default=25)',
+    ),
+    (
+        "fit-seq default epochs",
+        CL,
+        'fs.add_argument("--epochs", type=int, default=8)',
+        'fs.add_argument("--epochs", type=int, default=1)',
+    ),
+    (
+        "eval-seq default gap",
+        CL,
+        'es.add_argument("--gap-s", type=float, default=130.0, help=GAP_HELP)',
+        'es.add_argument("--gap-s", type=float, default=240.0, help=GAP_HELP)',
+    ),
+    (
+        "eval-seq default block",
+        CL,
+        'es.add_argument("--block-s", type=float, default=3600.0)',
+        'es.add_argument("--block-s", type=float, default=60.0)',
+    ),
+    (
+        "eval-seq default replicates",
+        CL,
+        'es.add_argument("--reps", type=int, default=1000)',
+        'es.add_argument("--reps", type=int, default=10)',
+    ),
+    (
+        "fit-seq names the columns in another order",
+        CL,
+        '        tuple(str(n) for n in d["x_names"]),\n        json.loads(str(d["cfg"])),\n        cfg,',
+        '        tuple(str(n) for n in d["x_names"])[::-1],\n        json.loads(str(d["cfg"])),\n        cfg,',
+    ),
+    (
+        "fit-seq does not save the model",
+        CL,
+        '    spec.save(args.out)\n    print(json.dumps({"out": args.out, **spec.trained}, indent=1))',
+        '    print(json.dumps({"out": args.out, **spec.trained}, indent=1))',
+    ),
+    (
+        "sequence gap leaves out the model's window",
+        SQ,
+        'return min_gap_us(features) + (window - 1) * int(features["sample_us"])',
+        "return min_gap_us(features)",
+    ),
+    (
+        "sequence gap leaves out the horizon and feature window",
+        SQ,
+        'return min_gap_us(features) + (window - 1) * int(features["sample_us"])',
+        'return (window - 1) * int(features["sample_us"])',
+    ),
+    (
+        "sequence gap counts one sample too many",
+        SQ,
+        '(window - 1) * int(features["sample_us"])',
+        'window * int(features["sample_us"])',
+    ),
+    (
+        "sequence gap equal to the smallest refused",
+        SQ,
+        "    need = seq_gap_us(features, window)\n    if gap_us < need:",
+        "    need = seq_gap_us(features, window)\n    if gap_us <= need:",
+    ),
+    ("sequence fit does not check the gap", SQ, "    need_gap(gap_us, features, c.window)\n", ""),
+    (
+        "sequence evaluation does not check the gap",
+        SQ,
+        "    need_gap(gap_us, spec.features, spec.window)\n",
+        "",
+    ),
+    (
+        "model scored inside a gap of its last training row",
+        SQ,
+        "    if last + gap_us > split_ts:",
+        "    if False:",
+    ),
+    (
+        "model exactly a gap before the split refused",
+        SQ,
+        "    if last + gap_us > split_ts:",
+        "    if last + gap_us >= split_ts:",
+    ),
+    (
+        "model with no last training row scored",
+        SQ,
+        'last = int(spec.trained.get("last_ts", 2**62))',
+        'last = int(spec.trained.get("last_ts", 0))',
+    ),
+    (
+        "model with no training cut scored",
+        SQ,
+        'until = int(spec.trained.get("until_ts", 2**62))',
+        'until = int(spec.trained.get("until_ts", 0))',
+    ),
+    (
+        "rows with other feature names scored",
+        SQ,
+        "    if tuple(names) != spec.names or x.shape[1] != len(spec.names):",
+        "    if x.shape[1] != len(spec.names):",
+    ),
+    (
+        "rows with another feature count scored",
+        SQ,
+        "    if tuple(names) != spec.names or x.shape[1] != len(spec.names):",
+        "    if tuple(names) != spec.names:",
+    ),
+    (
+        "rows with another feature config scored",
+        SQ,
+        "    if not same_features(features, spec.features):",
+        "    if False:",
+    ),
+    (
+        "feature configs compared by their horizons only",
+        SQ,
+        "    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)",
+        '    return list(a["horizons_us"]) == list(b["horizons_us"])',
+    ),
+    (
+        "evaluation labels not checked against the model's horizons",
+        SQ,
+        "    if y.shape[1] != len(spec.horizons_us):",
+        "    if False:",
+    ),
+    (
+        "sequence fit takes rows out of time order",
+        SQ,
+        "    _in_time_order(ts)\n    horizon = max(horizons)",
+        "    horizon = max(horizons)",
+    ),
+    (
+        "sequence evaluation takes rows out of time order",
+        SQ,
+        "    _in_time_order(ts)\n    need_gap(gap_us, spec.features, spec.window)",
+        "    need_gap(gap_us, spec.features, spec.window)",
+    ),
+    ("window shorter than the kernel not refused", SQ, "    if c.window < c.kernel:", "    if False:"),
+    (
+        "feature columns not checked against the names",
+        SQ,
+        "    if x.shape[1] != len(names):",
+        "    if False:",
+    ),
+    (
+        "evaluation with nothing to score returns quietly",
+        SQ,
+        '    if not tr.any() or len(ends) == 0:\n        raise ValueError(f"nothing to score',
+        '    if False:\n        raise ValueError(f"nothing to score',
+    ),
+    (
+        "comparison ridge penalty fixed at 1",
+        SQ,
+        "w, b = ridge_fit(st(x[tr]), y[tr, j], lam)",
+        "w, b = ridge_fit(st(x[tr]), y[tr, j], 1.0)",
+    ),
+    (
+        "comparison ridge penalty chosen on every row",
+        SQ,
+        "lam, folds = choose_lambda(x[tr], y[tr, j], ts[tr], gap_us)",
+        "lam, folds = choose_lambda(x, y[:, j], ts, gap_us)",
+    ),
+    (
+        "comparison ridge penalty chosen on the first label",
+        SQ,
+        "lam, folds = choose_lambda(x[tr], y[tr, j], ts[tr], gap_us)",
+        "lam, folds = choose_lambda(x[tr], y[tr, 0], ts[tr], gap_us)",
+    ),
+    (
+        "comparison ridge penalty folds not purged",
+        SQ,
+        "lam, folds = choose_lambda(x[tr], y[tr, j], ts[tr], gap_us)",
+        "lam, folds = choose_lambda(x[tr], y[tr, j], ts[tr], 0)",
+    ),
+    (
+        "eval-seq reads --split-unix in ms",
+        CL,
+        '        int(args.split_unix * 1e6),\n        int(args.gap_s * 1e6),\n        tuple(str(n) for n in d["x_names"]),\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
+        '        int(args.split_unix * 1e3),\n        int(args.gap_s * 1e6),\n        tuple(str(n) for n in d["x_names"]),\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
+    ),
+    (
+        "eval-seq ignores --gap-s",
+        CL,
+        '        int(args.split_unix * 1e6),\n        int(args.gap_s * 1e6),\n        tuple(str(n) for n in d["x_names"]),\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
+        '        int(args.split_unix * 1e6),\n        int(130 * 1e6),\n        tuple(str(n) for n in d["x_names"]),\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
+    ),
+    (
+        "eval-seq names the columns in another order",
+        CL,
+        '        tuple(str(n) for n in d["x_names"]),\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
+        '        tuple(str(n) for n in d["x_names"])[::-1],\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
+    ),
 ]
 
 
@@ -1477,8 +2009,17 @@ def main() -> int:
         survivors = []
         # arguments: run only the mutants of source files whose path contains one of them
         # (for working on one module; the claim in the README is the whole list)
-        only = sys.argv[1:]
+        # (for working on one module; the claim in the README is the whole list). An argument
+        # K/N keeps every N-th of those, starting at the K-th: parts for runners with a time limit.
+        args = sys.argv[1:]
+        slices = [a for a in args if re.fullmatch(r"\d+/\d+", a)]
+        only = [a for a in args if a not in slices]
         chosen = [m for m in MUTANTS if not only or any(o in m[1] for o in only)]
+        for sl in slices:
+            k, n = (int(v) for v in sl.split("/"))
+            if not 1 <= k <= n:
+                raise SystemExit(f"bad part {sl}")
+            chosen = chosen[k - 1 :: n]
         for name, rel, old, new in chosen:
             path = work / rel
             pristine = path.read_text()
@@ -1495,6 +2036,8 @@ def main() -> int:
                         "uv",
                         "run",
                         "--frozen",
+                        "--group",
+                        "train",  # without PyTorch the sequence model's tests skip and its mutants survive
                         "python",
                         "-B",
                         "-m",
@@ -1513,13 +2056,23 @@ def main() -> int:
                 )
             finally:
                 path.write_text(pristine)
-            failed = [ln.split(" - ")[0] for ln in p.stdout.splitlines() if ln.startswith("FAILED")]
+            last = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""
+            if re.search(r"\b\d+ skipped\b", last):  # a skipped test file would hide its mutants
+                print(f"ERROR  {name}: tests were skipped", flush=True)
+                survivors.append(name)
+                continue
+            # a kill by a fixture that raises shows as "ERROR tests/...", not "FAILED"
+            failed = [
+                ln.split(" - ")[0]
+                for ln in p.stdout.splitlines()
+                if ln.startswith(("FAILED", "ERROR tests/"))
+            ]
             if p.returncode == 0:
                 survivors.append(name)
                 print(f"SURVIVED  {name}", flush=True)
             else:
                 print(f"killed    {name}  ({failed[0] if failed else 'rc=' + str(p.returncode)})", flush=True)
-        part = "" if len(chosen) == len(MUTANTS) else f" (subset of {len(MUTANTS)}: {' '.join(only)})"
+        part = "" if len(chosen) == len(MUTANTS) else f" (subset of {len(MUTANTS)}: {' '.join(args)})"
         print(f"killed {len(chosen) - len(survivors)} of {len(chosen)}{part}")
         return 1 if survivors else 0
 

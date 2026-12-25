@@ -116,6 +116,8 @@ class FeatureBuilder:
         self._out: list[Row] = []
         # the newest sample (time, features): what an online model may use (fairvalue.py)
         self.latest: tuple[int, list[float]] | None = None
+        # every sample in order, if a caller sets a deque here (a sequence model's window)
+        self.history: deque[tuple[int, list[float]]] | None = None
 
     # ---- input ---------------------------------------------------------------------------
     def push(self, ev: Event) -> list[Row]:
@@ -176,6 +178,8 @@ class FeatureBuilder:
         self.book = Book()
         self._live = False
         self.latest = None
+        if self.history is not None:
+            self.history.clear()
         self.seg += 1
 
     def _top(self) -> tuple[int, int, int, int] | None:
@@ -232,6 +236,8 @@ class FeatureBuilder:
                 continue
             x = self._features(t, mid2)
             self.latest = (t, x)
+            if self.history is not None:
+                self.history.append((t, x))
             row = Row(t, self.seg, x, [math.nan] * len(self.cfg.horizons_us))
             pend = _Pending(row, mid2, [t + h for h in self.cfg.horizons_us])
             for q in self._queues:
