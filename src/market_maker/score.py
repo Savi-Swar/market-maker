@@ -9,8 +9,10 @@ Metrics, per pair and agent (``strategy/model``), pooled over sessions as ratios
 - ``*_bps``: P&L components in basis points of traded notional (pre-fee P&L, spread, adverse
   selection at each horizon, inventory, fees at each tier).
 - ``fills_per_hour`` and ``notional_per_hour_usd``.
-- gaps against L3 truth for the same strategy: ``fill_ratio`` (model notional / L3 notional) and
-  ``pnl_gap_bps`` ((model pre-fee P&L - L3 pre-fee P&L) / L3 notional).
+- gaps against L3 truth for the same strategy (``vs_l3``): ``fill_ratio`` (model notional / L3
+  notional), ``pnl_gap_bps`` ((model pre-fee P&L - L3 pre-fee P&L) / L3 notional), and each
+  component's difference in bps of each agent's own notional (``*_bps_delta``: positive means
+  the model shows less loss to that component than L3 truth does).
 
 Intervals: a session bootstrap (resample whole sessions with replacement), percentile 95%,
 fixed seed. Sessions are the unit because fills inside one session are not independent.
@@ -174,21 +176,6 @@ def agent_metrics(sessions: Sequence[Session], pair: str, name: str) -> dict[str
     return m
 
 
-def gap_metrics(sessions: Sequence[Session], pair: str, name: str) -> dict[str, float | None]:
-    """Gap of ``strategy/model`` against ``strategy/l3`` (same strategy, same sessions)."""
-    strat = name.split("/", 1)[0]
-    ref = f"{strat}/{L3}"
-    both = [s for s in sessions if name in s.agents.get(pair, {}) and ref in s.agents.get(pair, {})]
-    n_ref = _sum(both, pair, ref, "notional_usd")
-    n_m = _sum(both, pair, name, "notional_usd")
-    p_ref = _sum(both, pair, ref, "pnl_prefee_usd")
-    p_m = _sum(both, pair, name, "pnl_prefee_usd")
-    return {
-        "fill_ratio": None if n_ref <= 0 else n_m / n_ref,
-        "pnl_gap_bps": _bps(p_m - p_ref, n_ref),
-    }
-
-
 def resamples(n: int, reps: int = 2000, seed: int = 20261224) -> list[list[int]]:
     """Session indices for each bootstrap replicate; shared by every statistic."""
     rng = random.Random(seed)
@@ -210,24 +197,17 @@ _FIELDS = (
     "spread",
     "adv60",
     "inv",
-    "gap_notional",  # the model's sums over the sessions that also ran its L3 reference:
-    "gap_pnl",  # the same sessions gap_metrics uses, so the interval is the point's interval
-    "ref_notional",
-    "ref_pnl",
 )
 
 
 def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float, ...]]:
-    """Per-session sums for ``name`` and its L3 reference (zeros where an agent is missing)."""
-    ref = f"{name.split('/', 1)[0]}/{L3}"
+    """Per-session sums for ``name`` (zeros where it did not run)."""
     rows = []
     for s in sessions:
-        ag = s.agents.get(pair, {})
-        a, r = ag.get(name), ag.get(ref)
+        a = s.agents.get(pair, {}).get(name)
         if a is None:
             rows.append((0.0,) * len(_FIELDS))
             continue
-        both = r is not None
         rows.append(
             (
                 float(a["notional_usd"]),
@@ -237,25 +217,19 @@ def _rows(sessions: Sequence[Session], pair: str, name: str) -> list[tuple[float
                 float(a["spread_usd"]),
                 float(a["adverse_usd"]["60"]),
                 float(a["inventory_usd"]),
-                float(a["notional_usd"]) if both else 0.0,
-                float(a["pnl_prefee_usd"]) if both else 0.0,
-                float(r["notional_usd"]) if r is not None else 0.0,
-                float(r["pnl_prefee_usd"]) if r is not None else 0.0,
             )
         )
     return rows
 
 
 def _stats(tot: Sequence[float]) -> dict[str, float | None]:
-    notional, fills, hours, pnl, spread, adv60, inv, gn, gp, rn, rp = tot
+    notional, fills, hours, pnl, spread, adv60, inv = tot
     return {
         "pnl_prefee_bps": _bps(pnl, notional),
         "spread_bps": _bps(spread, notional),
         "adverse_60s_bps": _bps(adv60, notional),
         "inventory_bps": _bps(inv, notional),
         "fills_per_hour": fills / hours if hours > 0 else None,
-        "fill_ratio": gn / rn if rn > 0 else None,
-        "pnl_gap_bps": _bps(gp - rp, rn),
     }
 
 
@@ -282,7 +256,6 @@ def bootstrap_agent(
 
 
 CI_KEYS = ("pnl_prefee_bps", "spread_bps", "adverse_60s_bps", "inventory_bps", "fills_per_hour")
-GAP_KEYS = ("fill_ratio", "pnl_gap_bps")
 
 
 def base_agent(name: str) -> str | None:
@@ -292,54 +265,101 @@ def base_agent(name: str) -> str | None:
     return f"{strat.split(':', 1)[0]}/{model}" if ":" in strat else None
 
 
-BASE_KEYS = ("adverse_60s_usd_per_fill_delta", "adverse_60s_bps_delta", "pnl_prefee_bps_delta", "fill_ratio")
+# a model against another agent of the same strategy, over the sessions that ran both:
+# per-component differences in bps of each one's own notional (positive = the model's
+# component is higher, i.e. it lost less to it), the ratio of filled notional, and the
+# P&L gap in bps of the other agent's notional
+DELTA_KEYS = (
+    "spread_bps_delta",
+    "adverse_1s_bps_delta",
+    "adverse_10s_bps_delta",
+    "adverse_60s_bps_delta",
+    "inventory_bps_delta",
+    "pnl_prefee_bps_delta",
+    "adverse_60s_usd_per_fill_delta",
+    "fill_ratio",
+    "pnl_gap_bps",
+)
+BASE_KEYS = DELTA_KEYS
+_TWIN_SUMS = 8  # notional, fills, spread, adverse 1 s, 10 s, 60 s, inventory, pre-fee P&L
 
 
-def _base_stats(tot: Sequence[float]) -> dict[str, float | None]:
-    n, f, adv, pnl, bn, bf, badv, bpnl = tot
-    ok = n > 0 and bn > 0 and f > 0 and bf > 0
+def _twin_sums(a: dict[str, Any]) -> tuple[float, ...]:
+    adv = a["adverse_usd"]
+    return (
+        float(a["notional_usd"]),
+        float(a["fills"]),
+        float(a["spread_usd"]),
+        float(adv["1"]),
+        float(adv["10"]),
+        float(adv["60"]),
+        float(a["inventory_usd"]),
+        float(a["pnl_prefee_usd"]),
+    )
+
+
+def _delta_stats(tot: Sequence[float]) -> dict[str, float | None]:
+    n, f, sp, a1, a10, a60, inv, pnl = tot[:_TWIN_SUMS]
+    bn, bf, bsp, ba1, ba10, ba60, binv, bpnl = tot[_TWIN_SUMS:]
+    ok = n > 0 and bn > 0
+
+    def d(x: float, bx: float) -> float | None:
+        return 1e4 * (x / n - bx / bn) if ok else None
+
     return {
-        # adverse selection is a P&L component (negative = loss), so a positive delta means
-        # the fair value lost less to it than the plain mid did
-        "adverse_60s_usd_per_fill_delta": adv / f - badv / bf if ok else None,
-        "adverse_60s_bps_delta": 1e4 * (adv / n - badv / bn) if ok else None,
-        "pnl_prefee_bps_delta": 1e4 * (pnl / n - bpnl / bn) if ok else None,
+        "spread_bps_delta": d(sp, bsp),
+        "adverse_1s_bps_delta": d(a1, ba1),
+        "adverse_10s_bps_delta": d(a10, ba10),
+        "adverse_60s_bps_delta": d(a60, ba60),
+        "inventory_bps_delta": d(inv, binv),
+        "pnl_prefee_bps_delta": d(pnl, bpnl),
+        "adverse_60s_usd_per_fill_delta": a60 / f - ba60 / bf if f > 0 and bf > 0 else None,
         # as in the L3 gap, a ratio of filled notional (not of fill counts)
         "fill_ratio": n / bn if bn > 0 else None,
+        "pnl_gap_bps": _bps(pnl - bpnl, bn),
     }
 
 
-def base_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[list[int]]) -> dict[str, Any]:
-    """``name`` against its plain-mid twin, over the sessions that ran both, with session
-    bootstrap intervals (a session without both contributes nothing to a replicate)."""
-    base = base_agent(name)
-    assert base is not None
+def twin_metrics(
+    sessions: Sequence[Session], pair: str, name: str, ref: str, idx: list[list[int]]
+) -> dict[str, Any]:
+    """``name`` against ``ref`` over the sessions that ran both (``DELTA_KEYS``), with session
+    bootstrap intervals; a session without both contributes nothing to a replicate."""
     rows: list[tuple[float, ...]] = []
     both = 0  # sessions that ran the agent and its twin, whether or not either traded
     for s in sessions:
         ag = s.agents.get(pair, {})
-        a, b = ag.get(name), ag.get(base)
+        a, b = ag.get(name), ag.get(ref)
         if a is None or b is None:
-            rows.append((0.0,) * 8)
+            rows.append((0.0,) * (2 * _TWIN_SUMS))
             continue
         both += 1
-        rows.append(
-            tuple(
-                float(v)
-                for x in (a, b)
-                for v in (x["notional_usd"], x["fills"], x["adverse_usd"]["60"], x["pnl_prefee_usd"])
-            )
-        )
-    out: dict[str, Any] = {"base": base, "sessions": both}
-    out.update(_base_stats([sum(r[j] for r in rows) for j in range(8)]))
-    vals: dict[str, list[float]] = {k: [] for k in BASE_KEYS}
+        rows.append(_twin_sums(a) + _twin_sums(b))
+    width = 2 * _TWIN_SUMS
+    out: dict[str, Any] = {"sessions": both}
+    out.update(_delta_stats([sum(r[j] for r in rows) for j in range(width)]))
+    vals: dict[str, list[float]] = {k: [] for k in DELTA_KEYS}
     for sample in idx:
-        st = _base_stats([sum(rows[i][j] for i in sample) for j in range(8)])
+        st = _delta_stats([sum(rows[i][j] for i in sample) for j in range(width)])
         for k, v in st.items():
             if v is not None:
                 vals[k].append(v)
-    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in BASE_KEYS}
+    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in DELTA_KEYS}
     return out
+
+
+def base_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[list[int]]) -> dict[str, Any]:
+    """``name`` against its plain-mid twin (``twin_metrics``)."""
+    base = base_agent(name)
+    assert base is not None
+    return {"base": base, **twin_metrics(sessions, pair, name, base, idx)}
+
+
+def l3_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[list[int]]) -> dict[str, Any]:
+    """``name`` against L3 truth for the same strategy (``twin_metrics``): the ratio of filled
+    notional, the P&L gap in bps of L3's notional, and every component's difference."""
+    ref = f"{name.split('/', 1)[0]}/{L3}"
+    return {"ref": ref, **twin_metrics(sessions, pair, name, ref, idx)}
 
 
 def feed_health(sessions: Sequence[Session]) -> dict[str, Any]:
@@ -444,7 +464,7 @@ def score(sessions: Sequence[Session], reps: int = 2000) -> dict[str, Any]:
             ci = bootstrap_agent(sessions, pair, name, idx)
             m["ci95"] = {k: ci[k] for k in CI_KEYS}
             if not name.endswith(f"/{L3}"):
-                m["vs_l3"] = {**gap_metrics(sessions, pair, name), "ci95": {k: ci[k] for k in GAP_KEYS}}
+                m["vs_l3"] = l3_metrics(sessions, pair, name, idx)
             if base_agent(name) in names:
                 m["vs_base"] = base_metrics(sessions, pair, name, idx)
             po[name] = m
