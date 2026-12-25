@@ -2072,10 +2072,10 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        if a is None and b is None:\n            rows.append((0.0,) * (2 * _TWIN_SUMS))",
     ),
     (
-        "twin comparison counts only one-agent sessions",
+        "twin comparison counts every session as paired",
         SC,
         "            continue\n        both += 1\n",
-        "            both += 0\n            continue\n        both += 1\n",
+        "            both += 1\n            continue\n        both += 1\n",
     ),
     ("spread delta sign swapped", SC, '"spread_bps_delta": d(sp, bsp),', '"spread_bps_delta": d(bsp, sp),'),
     (
