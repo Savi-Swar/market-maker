@@ -1,0 +1,970 @@
+{
+ "version": "forward-1",
+ "claims": [
+  {
+   "id": "A1-btcusd-naive-l2_back",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "naive/l2_back",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-naive-l2_back",
+   "note": "A2 primary",
+   "pair": "btcusd",
+   "agent": "naive/l2_back",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-naive-l2_back",
+   "note": "A3 primary",
+   "pair": "btcusd",
+   "agent": "naive/l2_back",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-naive-l2_prop",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "naive/l2_prop",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-naive-l2_prop",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "naive/l2_prop",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-naive-l2_prop",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "naive/l2_prop",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-naive-touch",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "naive/touch",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-naive-touch",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "naive/touch",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-naive-touch",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "naive/touch",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-naive-through",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "naive/through",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-naive-through",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "naive/through",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-naive-through",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "naive/through",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-naive-pro_rata",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "naive/pro_rata",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-naive-pro_rata",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "naive/pro_rata",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-naive-pro_rata",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "naive/pro_rata",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-as-l2_back",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "as/l2_back",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-as-l2_back",
+   "note": "A2 primary",
+   "pair": "btcusd",
+   "agent": "as/l2_back",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-as-l2_back",
+   "note": "A3 primary",
+   "pair": "btcusd",
+   "agent": "as/l2_back",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-as-l2_prop",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "as/l2_prop",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-as-l2_prop",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "as/l2_prop",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-as-l2_prop",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "as/l2_prop",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-as-touch",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "as/touch",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-as-touch",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "as/touch",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-as-touch",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "as/touch",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-as-through",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "as/through",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-as-through",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "as/through",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-as-through",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "as/through",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-btcusd-as-pro_rata",
+   "note": "A1 secondary",
+   "pair": "btcusd",
+   "agent": "as/pro_rata",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-btcusd-as-pro_rata",
+   "note": "A2 secondary",
+   "pair": "btcusd",
+   "agent": "as/pro_rata",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-btcusd-as-pro_rata",
+   "note": "A3 secondary",
+   "pair": "btcusd",
+   "agent": "as/pro_rata",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-naive-l2_back",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "naive/l2_back",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-naive-l2_back",
+   "note": "A2 primary",
+   "pair": "ethusd",
+   "agent": "naive/l2_back",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-naive-l2_back",
+   "note": "A3 primary",
+   "pair": "ethusd",
+   "agent": "naive/l2_back",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-naive-l2_prop",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "naive/l2_prop",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-naive-l2_prop",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "naive/l2_prop",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-naive-l2_prop",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "naive/l2_prop",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-naive-touch",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "naive/touch",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-naive-touch",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "naive/touch",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-naive-touch",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "naive/touch",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-naive-through",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "naive/through",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-naive-through",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "naive/through",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-naive-through",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "naive/through",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-naive-pro_rata",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "naive/pro_rata",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-naive-pro_rata",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "naive/pro_rata",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-naive-pro_rata",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "naive/pro_rata",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-as-l2_back",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "as/l2_back",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-as-l2_back",
+   "note": "A2 primary",
+   "pair": "ethusd",
+   "agent": "as/l2_back",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-as-l2_back",
+   "note": "A3 primary",
+   "pair": "ethusd",
+   "agent": "as/l2_back",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-as-l2_prop",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "as/l2_prop",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-as-l2_prop",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "as/l2_prop",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-as-l2_prop",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "as/l2_prop",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-as-touch",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "as/touch",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-as-touch",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "as/touch",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-as-touch",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "as/touch",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-as-through",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "as/through",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-as-through",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "as/through",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-as-through",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "as/through",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "A1-ethusd-as-pro_rata",
+   "note": "A1 secondary",
+   "pair": "ethusd",
+   "agent": "as/pro_rata",
+   "vs_l3": true,
+   "metric": "fill_ratio",
+   "lo": 1.3,
+   "hi": 23.2
+  },
+  {
+   "id": "A2-ethusd-as-pro_rata",
+   "note": "A2 secondary",
+   "pair": "ethusd",
+   "agent": "as/pro_rata",
+   "vs_l3": true,
+   "metric": "adverse_60s_bps_delta",
+   "lo": 0.2,
+   "hi": 4.4
+  },
+  {
+   "id": "A3-ethusd-as-pro_rata",
+   "note": "A3 secondary",
+   "pair": "ethusd",
+   "agent": "as/pro_rata",
+   "vs_l3": true,
+   "metric": "pnl_prefee_bps_delta",
+   "lo": 0.4,
+   "hi": 4.9
+  },
+  {
+   "id": "B1-btcusd-naive",
+   "note": "B1",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "adverse_60s_bps",
+   "lo": -6.3,
+   "hi": -0.5
+  },
+  {
+   "id": "B1a-btcusd-naive",
+   "note": "B1a",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "adverse_1s_bps",
+   "lo": -5.7,
+   "hi": -0.5
+  },
+  {
+   "id": "B1b-btcusd-naive",
+   "note": "B1b",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "adverse_10s_bps",
+   "lo": -6.5,
+   "hi": -0.6
+  },
+  {
+   "id": "B2-btcusd-naive",
+   "note": "B2",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "spread_bps",
+   "lo": -1.2,
+   "hi": -0.1
+  },
+  {
+   "id": "B3-btcusd-naive",
+   "note": "B3",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "inventory_bps",
+   "lo": -1.6,
+   "hi": 1.0
+  },
+  {
+   "id": "B4-btcusd-naive",
+   "note": "B4",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "pnl_prefee_bps",
+   "lo": -7.1,
+   "hi": -0.9
+  },
+  {
+   "id": "B5-btcusd-naive",
+   "note": "B5",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "pnl_net_base_bps",
+   "lo": -37.1,
+   "hi": -30.9
+  },
+  {
+   "id": "B6-btcusd-naive",
+   "note": "B6",
+   "pair": "btcusd",
+   "agent": "naive/l3",
+   "metric": "fills_per_hour",
+   "lo": 35,
+   "hi": 2125
+  },
+  {
+   "id": "B1-btcusd-as",
+   "note": "B1",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "adverse_60s_bps",
+   "lo": -6.3,
+   "hi": -0.5
+  },
+  {
+   "id": "B1a-btcusd-as",
+   "note": "B1a",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "adverse_1s_bps",
+   "lo": -5.7,
+   "hi": -0.5
+  },
+  {
+   "id": "B1b-btcusd-as",
+   "note": "B1b",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "adverse_10s_bps",
+   "lo": -6.5,
+   "hi": -0.6
+  },
+  {
+   "id": "B2-btcusd-as",
+   "note": "B2",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "spread_bps",
+   "lo": -1.2,
+   "hi": -0.1
+  },
+  {
+   "id": "B3-btcusd-as",
+   "note": "B3",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "inventory_bps",
+   "lo": -1.6,
+   "hi": 1.0
+  },
+  {
+   "id": "B4-btcusd-as",
+   "note": "B4",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "pnl_prefee_bps",
+   "lo": -7.1,
+   "hi": -0.9
+  },
+  {
+   "id": "B5-btcusd-as",
+   "note": "B5",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "pnl_net_base_bps",
+   "lo": -37.1,
+   "hi": -30.9
+  },
+  {
+   "id": "B6-btcusd-as",
+   "note": "B6",
+   "pair": "btcusd",
+   "agent": "as/l3",
+   "metric": "fills_per_hour",
+   "lo": 5,
+   "hi": 330
+  },
+  {
+   "id": "B1-ethusd-naive",
+   "note": "B1",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "adverse_60s_bps",
+   "lo": -6.3,
+   "hi": -0.5
+  },
+  {
+   "id": "B1a-ethusd-naive",
+   "note": "B1a",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "adverse_1s_bps",
+   "lo": -5.7,
+   "hi": -0.5
+  },
+  {
+   "id": "B1b-ethusd-naive",
+   "note": "B1b",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "adverse_10s_bps",
+   "lo": -6.5,
+   "hi": -0.6
+  },
+  {
+   "id": "B2-ethusd-naive",
+   "note": "B2",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "spread_bps",
+   "lo": -1.2,
+   "hi": -0.1
+  },
+  {
+   "id": "B3-ethusd-naive",
+   "note": "B3",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "inventory_bps",
+   "lo": -1.6,
+   "hi": 1.0
+  },
+  {
+   "id": "B4-ethusd-naive",
+   "note": "B4",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "pnl_prefee_bps",
+   "lo": -7.1,
+   "hi": -0.9
+  },
+  {
+   "id": "B5-ethusd-naive",
+   "note": "B5",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "pnl_net_base_bps",
+   "lo": -37.1,
+   "hi": -30.9
+  },
+  {
+   "id": "B6-ethusd-naive",
+   "note": "B6",
+   "pair": "ethusd",
+   "agent": "naive/l3",
+   "metric": "fills_per_hour",
+   "lo": 35,
+   "hi": 2125
+  },
+  {
+   "id": "B1-ethusd-as",
+   "note": "B1",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "adverse_60s_bps",
+   "lo": -6.3,
+   "hi": -0.5
+  },
+  {
+   "id": "B1a-ethusd-as",
+   "note": "B1a",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "adverse_1s_bps",
+   "lo": -5.7,
+   "hi": -0.5
+  },
+  {
+   "id": "B1b-ethusd-as",
+   "note": "B1b",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "adverse_10s_bps",
+   "lo": -6.5,
+   "hi": -0.6
+  },
+  {
+   "id": "B2-ethusd-as",
+   "note": "B2",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "spread_bps",
+   "lo": -1.2,
+   "hi": -0.1
+  },
+  {
+   "id": "B3-ethusd-as",
+   "note": "B3",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "inventory_bps",
+   "lo": -1.6,
+   "hi": 1.0
+  },
+  {
+   "id": "B4-ethusd-as",
+   "note": "B4",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "pnl_prefee_bps",
+   "lo": -7.1,
+   "hi": -0.9
+  },
+  {
+   "id": "B5-ethusd-as",
+   "note": "B5",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "pnl_net_base_bps",
+   "lo": -37.1,
+   "hi": -30.9
+  },
+  {
+   "id": "B6-ethusd-as",
+   "note": "B6",
+   "pair": "ethusd",
+   "agent": "as/l3",
+   "metric": "fills_per_hour",
+   "lo": 5,
+   "hi": 330
+  },
+  {
+   "id": "C1-btcusd",
+   "note": "C1",
+   "kind": "feed",
+   "pair": "btcusd",
+   "metric": "chain_breaks_per_million",
+   "lo": 0,
+   "hi": 5
+  },
+  {
+   "id": "C2-btcusd",
+   "note": "C2",
+   "kind": "feed",
+   "pair": "btcusd",
+   "metric": "all_levels_match_mean",
+   "lo": 0.95,
+   "hi": 1
+  },
+  {
+   "id": "C3-btcusd",
+   "note": "C3",
+   "kind": "feed",
+   "pair": "btcusd",
+   "metric": "out_of_order_per_million",
+   "lo": 0,
+   "hi": 100
+  },
+  {
+   "id": "C4-btcusd",
+   "note": "C4",
+   "kind": "feed",
+   "pair": "btcusd",
+   "metric": "parse_errors",
+   "lo": 0,
+   "hi": 50
+  },
+  {
+   "id": "C1-ethusd",
+   "note": "C1",
+   "kind": "feed",
+   "pair": "ethusd",
+   "metric": "chain_breaks_per_million",
+   "lo": 0,
+   "hi": 5
+  },
+  {
+   "id": "C2-ethusd",
+   "note": "C2",
+   "kind": "feed",
+   "pair": "ethusd",
+   "metric": "all_levels_match_mean",
+   "lo": 0.95,
+   "hi": 1
+  },
+  {
+   "id": "C3-ethusd",
+   "note": "C3",
+   "kind": "feed",
+   "pair": "ethusd",
+   "metric": "out_of_order_per_million",
+   "lo": 0,
+   "hi": 100
+  },
+  {
+   "id": "C4-ethusd",
+   "note": "C4",
+   "kind": "feed",
+   "pair": "ethusd",
+   "metric": "parse_errors",
+   "lo": 0,
+   "hi": 50
+  },
+  {
+   "id": "C5",
+   "note": "C5",
+   "kind": "identity"
+  }
+ ]
+}

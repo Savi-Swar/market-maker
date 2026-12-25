@@ -61,7 +61,8 @@ maker with a clean adverse-selection breakdown is a valid result.
   adverse selection at 1 s, 10 s and 60 s, inventory, pre-fee P&L) as a difference in bps of
   each agent's own notional, all with session bootstrap intervals (`score.py`, `vs_l3`).
 - **Forward test.** Prediction bands frozen and pushed before any scored data, a verifier pass
-  on the scorer, a pin tag, then 2 to 4 weeks of live sessions scored once.
+  on the scorer, a pin tag, then 2 to 4 weeks of live sessions scored once. The prediction is
+  [`prereg/forward-1.md`](prereg/forward-1.md) (101 bands, 21 days, code at tag `forward-1`).
 
 ### Phase 2 (planned): a learned short-horizon fair value
 
@@ -240,8 +241,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
 
 ## Results
 
-None yet. Unscored pilot sessions have run (they check the plumbing and are not results); the
-forward test has not started. This section will hold the scored numbers, against the frozen
+None yet. Three unscored pilot sessions set the bands and are excluded from scoring by name
+(`prereg/forward-1.md`); the scored window starts with the first session at the pinned commit. This section will hold the scored numbers, against the frozen
 bands, when they exist.
 
 ## How to run

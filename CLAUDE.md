@@ -14,7 +14,7 @@ L2 approximations, and exact P&L attribution. Paper only: no real orders, ever.
 - Live session: `uv run market-maker live --minutes 30 --out results/local/x.jsonl`
 - Local recording (never committed): `--record scratch/raw.jsonl.zst`; replay: `uv run market-maker replay <file> --out <out>`
 - Local steps go through `~/Projects/bin/guarded <cmd>` (BENCH-PROTOCOL.md).
-- Deploy: none. Sessions run in `.github/workflows/session.yml` (every 6 h, one at a time, 330 min; DECISIONS D-3) and commit aggregate JSON to the `forward-results` branch. Manual run: `gh workflow run session -f minutes=20`.
+- Deploy: none. Sessions run in `.github/workflows/session.yml` (every 6 h, one at a time, 330 min; DECISIONS D-3) and commit aggregate JSON to the `forward-results` branch. Sessions run the `forward-1` tag (`CODE_REF`; prereg/forward-1.md); a manual run of other code: `gh workflow run session -f minutes=20 -f ref=main` (never scored: the header commit is not the tagged one).
 
 ## Architecture
 
