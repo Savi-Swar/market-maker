@@ -254,15 +254,26 @@ sign-offs to Savi.
 - **Proposed:** strict time split: a development window (train and validate, walk-forward
   inside it) then a held-out window that is read once, after the phase 2 prediction is frozen.
   A gap of at least the longest horizon (60 s) plus the longest feature window between windows;
-  features use only events at or before the sample time; normalization fitted on training data
+  features use only events before the sample time; normalization fitted on training data
   only.
+- **Enforced in code (added 2026-12-25, after the verifier's read of PR 3):** `baseline` and
+  `fit-linear` refuse a gap under the longest horizon plus the longest window of the features
+  file they read (120 s for the defaults); a split never shares a row, whatever the gap. The
+  development window's cut applies to labels: a row trains the model only if its label is
+  read at or before the cut (`ts + horizon <= cut`), so nothing the book does after the cut
+  moves the model. The model file records the cut, the horizon, the gap and the last label
+  time. A label is the mid in force at its due time; if the book has no mid then (one side
+  empty), the row is dropped and counted (`dropped_no_mid`), never filled from a later mid.
 - **Coverage (added 2026-12-24):** the Mac records only on AC power, so the data has gaps.
   `market-maker coverage` reports hours recorded per UTC day and every gap with its cause
   (battery, lid, sleep, disk, error). Rows never cross a gap (each span is its own segment),
   and the held-out window is chosen as whole spans, so no test window straddles a gap. The
   coverage table is published with the result. A span that never ended cleanly (process
   killed, power lost) is counted only up to its last closed hourly file, with the reason
-  `unterminated`; whatever its last, partly written file holds is not counted or used.
+  `unterminated`; whatever its last, partly written file holds is not counted, and not used
+  when the store is read as a directory (`replay`, `features`): a store read takes only the
+  files the coverage log has as closed, in the order written. Naming that file directly still
+  reads it up to its last whole block.
 - Savi: ______
 
 ### D-21 Economic test (S)
@@ -277,12 +288,19 @@ sign-offs to Savi.
   quotes; runs in every session from the start, it needs no training) and `as:linear/l3` (the
   ridge forecast of the 10 s mid move; runs only for a pair with a fitted model). The forecast
   is clipped to +-5 bps and counts as 0 when its newest feature sample is more than 1 s old.
+  The forecast is the move from the mid at the sample time (at most 200 ms earlier on the
+  feature clock, 1 s at the limit) and is added to the mid at quote time.
+  **Alternative:** anchor it to the sample-time mid, so a move already made since the sample
+  is taken off the forecast.
   Markouts and the attribution stay against the mid for every agent, so the three are
   compared on one scale.
 - **The fitted model is a file of parameters** (feature means, scales, weights, intercept and
   the training window), fitted on the development window only (`market-maker fit-linear
   --until-unix`). It holds no market data, so it can be committed for the sessions to load;
   it is committed before the phase 2 prediction is frozen and not changed after.
+- **Pilot note (2026-12-25):** like every other proposed default, `as:micro/l3` runs in the
+  unscored pilot sessions from the merge on. Nothing is scored before the pin tag, and the
+  pin tag freezes whatever is signed here.
 - **Alternatives:** the 1 s or 60 s horizon; the sequence model's forecast in place of the
   ridge one (D-19); skew the spread instead of the centre; pull the quote on the side the
   forecast is against.

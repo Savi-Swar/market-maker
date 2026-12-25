@@ -249,13 +249,19 @@ def test_fair_value_agent_is_compared_with_its_plain_mid_twin(tmp_path: Path) ->
             started=2000,
         ),
         write_session(tmp_path / "c.jsonl", {"as/l3": agent(9000, 900, 90, adv60=-900)}, started=3000),
+        # session 4 ran both and neither traded: it is a session of the comparison and adds nothing
+        write_session(
+            tmp_path / "d.jsonl",
+            {"as/l3": agent(0, 0, 0, adv60=0), "as:micro/l3": agent(0, 0, 0, adv60=0)},
+            started=4000,
+        ),
     ]
     sessions = [s for s in map(load_session, files) if s is not None]
     out = score(sessions, reps=400)
     po = out["pairs"]["btcusd"]
     assert "vs_base" not in po["as/l3"]
     vb = po["as:micro/l3"]["vs_base"]
-    assert vb["base"] == "as/l3" and vb["sessions"] == 2
+    assert vb["base"] == "as/l3" and vb["sessions"] == 3  # the sessions that ran both
     # per fill: micro -6/20 = -0.30, twin -20/40 = -0.50 -> +0.20 USD per fill less lost
     assert abs(vb["adverse_60s_usd_per_fill_delta"] - 0.20) < 1e-12
     # bps: micro -6/2000 = -30 bps, twin -20/4000 = -50 bps -> +20

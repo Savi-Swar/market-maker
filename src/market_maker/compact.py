@@ -7,17 +7,20 @@ less, and reads back as the same records.
 **Lossless by check, not by hope.** Order and trade messages are turned into integer rows
 (deltas against the previous message on the same channel, decimal strings as mantissa +
 number of decimals, event ids as differences). Before a row is accepted it is decoded again
-and compared with the original message as canonical JSON (keys sorted; ints and floats kept
-apart). A message that does not survive that round trip, for any reason, is stored verbatim
-instead (``escapes`` counts them). Every other line (subscription replies, REST snapshots,
+and compared with the original message as JSON text without whitespace: same keys in the
+same order, same values, ints and floats kept apart. A message that does not survive that
+round trip, for any reason (a key in another place included), is stored verbatim instead
+(``escapes`` counts them). Every other line (subscription replies, REST snapshots,
 book checks, gap markers) is stored verbatim.
 
 Layout: ``MMZ1`` then blocks. Each block is ``u32 length`` + one zstd frame holding up to
 ``block_records`` records by column. A file cut off mid-block reads up to its last whole
 block. Decoding needs the blocks in order from the start of the file (deltas carry over).
 
-What is not kept: the byte-for-byte text of order and trade messages (key order and number
-formatting such as ``1`` vs ``1.0`` are kept; whitespace is not).
+What is not kept: the byte-for-byte text of order and trade messages that became rows. Their
+keys, key order, values and number types (``1`` vs ``1.0``) are kept; whitespace between
+tokens and the spelling of a string or number that JSON can write two ways (``\u00e9`` vs
+``é``, ``1.50`` vs ``1.5`` as a bare number) are not.
 """
 
 from __future__ import annotations
@@ -101,7 +104,8 @@ def _num(s: str, as_int: bool) -> int | float:
 
 
 def canon(msg: Any) -> str:
-    return json.dumps(msg, sort_keys=True, separators=(",", ":"))
+    """The message as compact JSON text, keys in the order the message has them."""
+    return json.dumps(msg, separators=(",", ":"))
 
 
 # ---- state shared by writer and reader -------------------------------------------------------
@@ -302,10 +306,6 @@ def _trade_msg(row: list[int], st: _State, commit: bool) -> tuple[int, dict[str,
     return r, msg
 
 
-def _dump(msg: dict[str, Any]) -> str:
-    return json.dumps(msg, separators=(",", ":"))
-
-
 # ---- writer ----------------------------------------------------------------------------------
 class CompactWriter:
     """Same interface as ``recorder.RecordWriter``: ``write(rec)``, ``flush()``, ``close()``."""
@@ -476,11 +476,11 @@ def read_compact(path: str | Path) -> Iterator[dict[str, Any]]:
                 if tag == ORDER:
                     r, msg = _order_msg([c[io_] for c in orders], st, commit=True)
                     io_ += 1
-                    yield {"r": r, "c": "ws", "m": _dump(msg)}
+                    yield {"r": r, "c": "ws", "m": canon(msg)}
                 elif tag == TRADE:
                     r, msg = _trade_msg([c[it_] for c in trades], st, commit=True)
                     it_ += 1
-                    yield {"r": r, "c": "ws", "m": _dump(msg)}
+                    yield {"r": r, "c": "ws", "m": canon(msg)}
                 else:
                     st.r += _unzz(raws[0][ir_])
                     rec: dict[str, Any] = {"r": st.r, "c": _KINDS[raws[1][ir_]]}

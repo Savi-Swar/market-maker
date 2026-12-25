@@ -144,12 +144,13 @@ def cmd_features(args: argparse.Namespace) -> int:
 def cmd_baseline(args: argparse.Namespace) -> int:
     import numpy as np
 
-    from market_maker.ml import evaluate
+    from market_maker.ml import evaluate, require_gap
 
     d = np.load(args.path)
     ts = d["ts"]
     split = int(args.split_unix * 1e6) if args.split_unix else int(np.quantile(ts, args.split_frac))
     gap = int(args.gap_s * 1e6)
+    require_gap(gap, json.loads(str(d["cfg"])))
     out = evaluate(
         d["x"], d["y"], ts, split, gap, [str(n) for n in d["y_names"]], int(args.block_s * 1e6), args.reps
     )
@@ -162,13 +163,15 @@ def cmd_fit_linear(args: argparse.Namespace) -> int:
     import numpy as np
 
     from market_maker.fairvalue import LinearSpec
-    from market_maker.ml import fit_linear
+    from market_maker.ml import fit_linear, require_gap
 
     d = np.load(args.path)
     cfg = json.loads(str(d["cfg"]))
     horizon_us = int(args.horizon_s * 1e6)
     j = [int(h) for h in cfg["horizons_us"]].index(horizon_us)
-    fit = fit_linear(d["x"], d["y"][:, j], d["ts"], int(args.until_unix * 1e6), int(args.gap_s * 1e6))
+    gap = int(args.gap_s * 1e6)
+    require_gap(gap, cfg)
+    fit = fit_linear(d["x"], d["y"][:, j], d["ts"], int(args.until_unix * 1e6), gap, horizon_us)
     spec = LinearSpec(
         tuple(str(n) for n in d["x_names"]),
         tuple(fit["mean"]),
@@ -293,7 +296,12 @@ def main(argv: list[str] | None = None) -> int:
     fl = sub.add_parser("fit-linear", help="phase 2: fit the linear fair value on the development window")
     fl.add_argument("path", help=".npz from `features`")
     fl.add_argument("--out", required=True, help="model parameters (JSON; no market data)")
-    fl.add_argument("--until-unix", type=float, required=True, help="train on rows before this time only")
+    fl.add_argument(
+        "--until-unix",
+        type=float,
+        required=True,
+        help="development window ends here: rows whose label is read by then",
+    )
     fl.add_argument("--horizon-s", type=float, default=10.0)
     fl.add_argument("--gap-s", type=float, default=120.0)
     fl.set_defaults(fn=cmd_fit_linear)
