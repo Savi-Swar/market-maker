@@ -242,7 +242,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
 ## Results
 
 None yet. Three unscored pilot sessions set the bands and are excluded from scoring by name
-(`prereg/forward-1.md`); the scored window starts with the first session at the pinned commit. This section will hold the scored numbers, against the frozen
+(`prereg/forward-1.md`); the scored window starts with the first session at the pinned commit that started after the
+tag was pushed. This section will hold the scored numbers, against the frozen
 bands, when they exist.
 
 ## How to run

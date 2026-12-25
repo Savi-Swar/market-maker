@@ -144,3 +144,25 @@ For `naive/l3` and `as/l3` on each pair (4 agents):
 - If C1 or C2 fails, every other number is reported with that failure beside it: the book the
   agents saw was not the venue's book.
 - A pass or a failure of B4 or B5 says nothing about a good strategy: these are baselines.
+
+## Addendum, 25 December 2026 11:41 UTC (before the merge and before the tag)
+
+Written after the verifier's read of this file at commit 3b1ecc9 and before any session at the
+tagged commit exists. Nothing above is changed; where this addendum and the text above differ,
+this addendum holds.
+
+1. **Start of the window.** A session counts only if it started after the tag `forward-1` was
+   pushed (the push time GitHub records for the tag), not merely after this file was pushed,
+   and `S` is the start time of the first session at the tagged commit that started after the
+   tag was pushed. Reason: the tag goes on the merge commit, which is also `main` until `main`
+   moves, so a session started from `main` between the merge and the tag would carry the
+   tagged commit in its header without the scorer read and the tag having come first.
+2. **Two quoted pilot ranges** were rounded wrongly by 0.01. B1b's pilot range is -3.21 to
+   -1.20 (the largest value is -1.205), and B2's is -0.57 to -0.32 (largest -0.3248). The
+   bands are unchanged: rule 1 was applied to the unrounded values.
+3. **Incomplete sessions.** A session that was killed or cut short (`complete: false` in the
+   output) is pooled like a complete one, through its last written round; its hours count in
+   the coverage. The scored output lists every input with its `complete` flag and hours.
+4. **Also excluded:** dispatch run 51689959000 (20 minutes, code 2efaeb8), a plumbing check
+   that its commit already excludes; named here so the list of pre-registration sessions is
+   complete.
