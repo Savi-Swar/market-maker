@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from market_maker.compact import CompactWriter, canon, read_compact
-from market_maker.recorder import read_records
+from market_maker.recorder import read_records, store_closed_files
 from market_maker.store import GB, GIB, MARGIN_BYTES, Limits, Probes, Store, coverage_summary, record
 
 SEC = 1_000_000
@@ -180,6 +180,8 @@ def test_round_trip_is_lossless_across_blocks(tmp_path: Path) -> None:
         lambda m: m["data"].update(order_subtype=-1),
         lambda m: m["data"].update(order_type=2),
         lambda m: m["data"].update(price_str="1e5"),
+        lambda m: m.update(data=m.pop("data")),  # same message, "data" moved to the end
+        lambda m: m["data"].update(id=m["data"].pop("id")),  # same message, "id" moved inside data
     ],
 )
 def test_a_message_that_does_not_round_trip_is_kept_verbatim(tmp_path: Path, mutate: Any) -> None:
@@ -194,6 +196,23 @@ def test_a_message_that_does_not_round_trip_is_kept_verbatim(tmp_path: Path, mut
     assert w.stats["escapes"] == 1
     assert back[i] == recs[i]  # byte for byte
     assert all(same(a, b) for a, b in zip(recs, back, strict=True))  # and the stream goes on
+
+
+def test_a_trade_with_its_keys_in_another_order_is_kept_verbatim(tmp_path: Path) -> None:
+    recs = make_feed(7, 40)
+    trades = [i for i, r in enumerate(recs) if r["c"] == "ws" and '"event": "trade"' in r["m"]]
+    i = trades[len(trades) // 2]
+    msg = json.loads(recs[i]["m"])
+    msg["data"]["price"] = msg["data"].pop("price")
+    assert json.loads(recs[i]["m"]) == msg  # equal as JSON values: only the key order differs
+    recs[i] = {"r": recs[i]["r"], "c": "ws", "m": json.dumps(msg)}
+    w = write_all(tmp_path / "t.mmz", recs)
+    back = list(read_compact(tmp_path / "t.mmz"))
+    assert w.stats["escapes"] == 1 and back[i] == recs[i]
+    assert all(same(a, b) for a, b in zip(recs, back, strict=True))
+    assert [list(json.loads(b["m"])["data"]) for b in back if b["c"] == "ws" and "trade" in b["m"]] == [
+        list(json.loads(a["m"])["data"]) for a in recs if a["c"] == "ws" and "trade" in a["m"]
+    ]  # every trade keeps its own key order
 
 
 def test_cut_off_file_reads_to_its_last_whole_block_and_files_are_write_once(tmp_path: Path) -> None:
@@ -220,6 +239,51 @@ def test_directory_reads_files_in_name_order(tmp_path: Path) -> None:
     write_all(tmp_path / "raw/2026/12/24/20261224T110000.mmz", recs[half:])
     back = list(read_records(tmp_path / "raw"))
     assert len(back) == len(recs) and all(same(a, b) for a, b in zip(recs, back, strict=True))
+
+
+def test_a_store_reads_its_closed_files_in_the_order_written(tmp_path: Path) -> None:
+    """Coverage order, not name order: an old-style "-1" name sorts before its base name. Only a
+    store's own directories are read this way."""
+    recs = make_feed(5, 200)
+    third = len(recs) // 3
+    day = tmp_path / "s/raw/2026/12/24"
+    day.mkdir(parents=True)
+    names = ["20261224T100000.mmz", "20261224T100000-1.mmz", "20261225T000000.mmz"]
+    parts = [recs[:third], recs[third : 2 * third], recs[2 * third :]]
+    (tmp_path / "s/raw/2026/12/25").mkdir()
+    paths = [f"raw/2026/12/24/{names[0]}", f"raw/2026/12/24/{names[1]}", f"raw/2026/12/25/{names[2]}"]
+    with open(tmp_path / "s/coverage.jsonl", "w") as f:
+        f.write(json.dumps({"kind": "open", "start_us": 1}) + "\n\n")
+        for path, part in zip(paths[:2], parts[:2], strict=True):
+            write_all(tmp_path / "s" / path, part)
+            f.write(json.dumps({"kind": "file", "span_start_us": 1, "path": path}) + "\n")
+    write_all(tmp_path / "s" / paths[2], parts[2])  # never closed: no file line
+    for where in (tmp_path / "s", tmp_path / "s/raw", tmp_path / "s/raw/2026", day):
+        back = list(read_records(where))
+        assert len(back) == 2 * third and all(same(a, b) for a, b in zip(recs, back, strict=False)), where
+    assert store_closed_files(tmp_path / "s/raw/2026/12/25") == []
+    assert list(read_records(tmp_path / "s/raw/2026/12/25")) == []
+    assert store_closed_files(day) == [tmp_path / "s" / p for p in paths[:2]]
+    # not a store: no coverage log, or a log that is not beside this directory's raw/
+    assert store_closed_files(tmp_path) is None
+    other = tmp_path / "s/other"
+    other.mkdir()
+    write_all(other / "b.mmz", parts[1])
+    write_all(other / "a.mmz", parts[0])
+    assert store_closed_files(other) is None
+    back = list(read_records(other))
+    assert len(back) == 2 * third and all(same(a, b) for a, b in zip(recs, back, strict=False))
+
+
+def test_two_files_started_in_one_second_sort_in_the_order_made(tmp_path: Path) -> None:
+    st = Store(tmp_path / "d", Limits(), Fake().probes())
+    made = []
+    for _ in range(3):
+        p = st.new_path(T0)
+        p.write_bytes(b"")
+        made.append(p)
+    assert [p.name for p in made] == ["20261223T042640.mmz", "20261223T042640_1.mmz", "20261223T042640_2.mmz"]
+    assert sorted(made) == made and st.files() == made
 
 
 # ---- store ----------------------------------------------------------------------------------
@@ -377,6 +441,12 @@ def test_a_span_that_never_ended_is_counted_to_its_last_closed_file(tmp_path: Pa
         recs = list(read_records(st.root / x["path"]))
         assert len(recs) == x["records"] and recs[0]["r"] == x["first_us"] and recs[-1]["r"] == x["last_us"]
         assert (st.root / x["path"]).stat().st_size == x["bytes"]
+    # a store read uses the closed files only; the open file, named directly, reads as far as it goes
+    assert span.files[2] not in [x["path"] for x in closed]
+    assert len(list(read_records(st.root / span.files[2]))) == 31
+    for where in (st.root, st.root / "raw", (st.root / span.files[0]).parent):
+        got_recs = list(read_records(where))
+        assert len(got_recs) == 120 and got_recs[-1]["r"] == closed[-1]["last_us"]
     # a later clean span: the gap between them is listed, and the clean span is not doubled
     f.t += 3600 * SEC
     nxt = _Span(st, f.t, rotate_s=60, guard_s=30, should_quit=None)

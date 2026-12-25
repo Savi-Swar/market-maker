@@ -23,6 +23,7 @@ from tests.test_features import LOT, SEC, snap
 
 B, S = Side.BID, Side.ASK
 CFG = FeatureConfig(sample_us=SEC // 5, windows_us=(SEC, 10 * SEC), horizons_us=(SEC, 2 * SEC), depth_n=2)
+H0 = CFG.horizons_us[0]
 
 
 def _flow(seed: int, n: int = 400) -> list[Event]:
@@ -104,7 +105,7 @@ def test_avellaneda_stoikov_centres_its_quotes_on_the_fair_value() -> None:
 def make_spec(events: list[Event]) -> tuple[LinearSpec, dict[int, list[float]], np.ndarray, np.ndarray]:
     rows = list(build_rows(events, CFG))
     x, y, ts, _ = to_arrays(rows)
-    fit = fit_linear(x, y[:, 0], ts, int(ts.max()) + 1, 2 * SEC)
+    fit = fit_linear(x, y[:, 0], ts, int(ts.max()) + H0 + 1, 2 * SEC, H0)
     spec = LinearSpec(
         tuple(feature_names(CFG)),
         tuple(fit["mean"]),
@@ -194,19 +195,32 @@ def test_spec_round_trips_and_refuses_other_features(tmp_path: Path) -> None:
         )
 
 
-def test_fit_linear_trains_only_before_the_cut() -> None:
+def test_fit_linear_trains_only_on_labels_read_by_the_cut() -> None:
     rows = list(build_rows(_flow(6, n=3000), CFG))
     x, y, ts, _ = to_arrays(rows)
-    cut = int(np.quantile(ts, 0.6))
-    a = fit_linear(x, y[:, 0], ts, cut, 2 * SEC)
+    cut = int(ts[int(0.6 * len(ts))]) + H0  # one row's label is read exactly at the cut
+    a = fit_linear(x, y[:, 0], ts, cut, 2 * SEC, H0)
+    inside = ts + H0 <= cut
+    late = (ts < cut) & ~inside  # sampled before the cut, label read after it
+    assert late.any() and (ts + H0 == cut).any()  # the test has rows on both sides of the edge
     y2 = y[:, 0].copy()
-    y2[ts >= cut] = 1e6  # change everything after the cut: the fit must not move
+    y2[~inside] = 1e6  # change every label read after the cut: the fit must not move
     x2 = x.copy()
-    x2[ts >= cut] = -1e6
-    b = fit_linear(x2, y2, ts, cut, 2 * SEC)
-    assert a == b and a["trained"]["rows"] == int((ts < cut).sum()) and a["trained"]["last_ts"] < cut
+    x2[~inside] = -1e6
+    b = fit_linear(x2, y2, ts, cut, 2 * SEC, H0)
+    assert a == b
+    t = a["trained"]
+    assert t["rows"] == int(inside.sum()) and t["last_ts"] == cut - H0 and t["last_label_ts"] == cut
+    assert (t["until_ts"], t["horizon_us"], t["gap_us"]) == (cut, H0, 2 * SEC)
+    assert t["lambda_folds"] == 4
+    # a label read exactly at the cut is inside: moving it moves the fit
+    y3 = y[:, 0].copy()
+    y3[ts + H0 == cut] += 50.0
+    assert fit_linear(x, y3, ts, cut, 2 * SEC, H0)["weights"] != a["weights"]
     with pytest.raises(ValueError, match="training rows"):
-        fit_linear(x, y[:, 0], ts, int(ts.min()) + 1, 2 * SEC)
+        fit_linear(x, y[:, 0], ts, int(ts.min()) + H0, 2 * SEC, H0)
+    with pytest.raises(ValueError, match="horizon must be positive"):
+        fit_linear(x, y[:, 0], ts, cut, 2 * SEC, 0)
 
 
 def test_config_adds_fair_value_agents_and_the_engine_feeds_the_sources(tmp_path: Path) -> None:

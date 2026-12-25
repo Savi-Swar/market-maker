@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from market_maker import main
 from market_maker.book import Book
 from market_maker.config import Config, make_agents, make_fair
 from market_maker.events import Add, Delete, Event, Gap, Side
@@ -98,11 +99,14 @@ def test_learns_a_lagged_pattern_that_a_ridge_on_the_current_row_cannot(
     assert 0.5 < lo <= h1["seq_minus_ridge_r2"] <= hi
     assert h2["seq_r2"] < 0.05  # the second label is noise: nothing to learn
     t = spec.trained
-    assert t["until_ts"] == cut and t["last_ts"] < cut and t["val_start_ts"] < cut
-    # 4,000 rows before the cut (samples 0..3999). Validation is the last 20% of that time:
-    # samples 3200..3999, 800 windows. Fitting stops a purge gap (2 s = 10 samples) before
-    # it: windows ending at samples 11..3189, which is 3,179.
-    assert (t["fit_windows"], t["val_windows"]) == (3179, 800)
+    assert t["until_ts"] == cut and t["val_start_ts"] < cut
+    # The cut is at sample 4000 and the longest label is 2 s (10 samples), so the development
+    # rows are samples 0..3990: the last one's label is read exactly at the cut.
+    assert t["last_ts"] == cut - 2 * SEC and t["last_label_ts"] == cut
+    assert (t["horizon_us"], t["gap_us"]) == (2 * SEC, 2 * SEC)
+    # Validation is the last 20% of that time: samples 3192..3990, 799 windows. Fitting stops
+    # a purge gap (2 s = 10 samples) before it: windows ending at samples 11..3181, 3,171.
+    assert (t["fit_windows"], t["val_windows"]) == (3171, 799)
     # validation loss averages both labels; the noise one stays near 1, so 0.6 is the bar
     assert min(t["val_mse_by_epoch"]) < 0.6 * t["val_mse_zero"] and t["val_skill"] > 0.4
 
@@ -116,20 +120,62 @@ def test_a_model_fitted_to_noise_reports_no_skill() -> None:
     assert t["val_skill"] == pytest.approx(1 - min(t["val_mse_by_epoch"]) / t["val_mse_zero"])
 
 
-def test_training_reads_nothing_at_or_after_the_cut(
+def test_training_reads_no_row_whose_label_is_read_after_the_cut(
     trained: tuple[SeqSpec, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], int],
 ) -> None:
     spec, (x, y, ts, seg), cut = trained
+    late = ts + 2 * SEC > cut  # the longest label of these rows is read after the cut
+    assert (late & (ts < cut)).sum() == 9  # samples 3991..3999: before the cut, label after it
     x2, y2 = x.copy(), y.copy()
-    x2[ts >= cut] = 1e6
-    y2[ts >= cut] = -1e6
+    x2[late] = 1e6
+    y2[late] = -1e6
     again = fit_seq(x2, y2, ts, seg, cut, 2 * SEC, ("a", "b", "c"), FEATURES, SMALL)
     strip = lambda s: dataclasses.replace(s, trained={k: v for k, v in s.trained.items() if k != "seconds"})  # noqa: E731
     assert strip(again) == strip(spec)
+    # the row whose label is read exactly at the cut is inside: changing it changes the result
+    y3 = y.copy()
+    y3[ts + 2 * SEC == cut] += 50.0
+    edge = fit_seq(x, y3, ts, seg, cut, 2 * SEC, ("a", "b", "c"), FEATURES, SMALL)
+    assert edge.trained["val_mse_by_epoch"] != spec.trained["val_mse_by_epoch"]
     with pytest.raises(ValueError, match="after the split"):
         evaluate_seq(spec, x, y, ts, seg, cut - 1, 2 * SEC)
     with pytest.raises(ValueError, match="too few windows"):
         fit_seq(x, y, ts, seg, int(ts[50]), 2 * SEC, ("a", "b", "c"), FEATURES, SMALL)
+
+
+def test_a_gap_under_the_longest_horizon_is_refused(
+    trained: tuple[SeqSpec, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], int],
+    tmp_path: Path,
+) -> None:
+    spec, (x, y, ts, seg), cut = trained
+    with pytest.raises(ValueError, match=r"under the longest horizon \(2 s\)"):
+        fit_seq(x, y, ts, seg, cut, 2 * SEC - 1, ("a", "b", "c"), FEATURES, SMALL)
+    with pytest.raises(ValueError, match=r"under the longest horizon \(2 s\)"):
+        evaluate_seq(spec, x, y, ts, seg, cut, 2 * SEC - 1)
+    # the commands ask for the longest horizon plus the longest window of the features file
+    # (60 s + 60 s for the defaults); 61 s passes the functions' own check, so it is the
+    # commands' check that refuses it, before the model file is opened
+    cfg = dataclasses.asdict(FeatureConfig())
+    path = tmp_path / "f.npz"
+    np.savez(path, x=x, y=y, ts=ts, seg=seg, x_names=["a", "b", "c"], cfg=json.dumps(cfg))
+    with pytest.raises(ValueError, match="plus the longest window"):
+        main(
+            ["fit-seq", str(path), "--out", str(tmp_path / "m.json"), "--until-unix", "800", "--gap-s", "61"]
+        )
+    with pytest.raises(ValueError, match="plus the longest window"):
+        main(
+            [
+                "eval-seq",
+                str(path),
+                "--model",
+                str(tmp_path / "none.json"),
+                "--split-unix",
+                "800",
+                "--gap-s",
+                "61",
+            ]
+        )
+    assert not (tmp_path / "m.json").exists()
 
 
 FCFG = FeatureConfig(sample_us=SEC // 5, windows_us=(SEC, 10 * SEC), horizons_us=(SEC, 2 * SEC), depth_n=2)

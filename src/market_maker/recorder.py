@@ -53,12 +53,42 @@ class RecordWriter:
         self._f.close()
 
 
+def store_closed_files(path: Path) -> list[Path] | None:
+    """If ``path`` is a recording store (store.py: ``coverage.jsonl`` beside ``raw/``), its
+    ``raw/`` directory or a directory under it: the files under ``path`` that the coverage log
+    has on record as closed, in the order they were written. None for any other directory.
+
+    A file with no ``file`` line was never closed (the recorder is still writing it, or was
+    killed): a store read leaves it out, as the coverage report does."""
+    for root in (path, *path.parents):
+        log = root / "coverage.jsonl"
+        raw = root / "raw"
+        if not log.is_file() or not (path in (root, raw) or raw in path.parents):
+            continue
+        out = []
+        with open(log) as f:
+            for line in f:
+                o = json.loads(line) if line.strip() else {}
+                p = root / str(o.get("path", ""))
+                if o.get("kind") == "file" and path in p.parents:
+                    out.append(p)
+        return out
+    return None
+
+
 def read_records(path: str | Path) -> Iterator[dict[str, Any]]:
     """Lines of a recording: plain JSONL, ``.zst`` JSONL, a compact ``.mmz`` file, or a
-    directory of them (read in name order, which is time order for the store's layout)."""
+    directory of them. A store directory (see ``store_closed_files``) reads its closed files
+    in the order written; any other directory reads every file in name order. A file named
+    directly is read as far as it goes."""
     path = Path(path)
     if path.is_dir():
-        for p in sorted(x for x in path.rglob("*") if x.is_file() and x.suffix in (".mmz", ".zst", ".jsonl")):
+        files = store_closed_files(path)
+        if files is None:
+            files = sorted(
+                x for x in path.rglob("*") if x.is_file() and x.suffix in (".mmz", ".zst", ".jsonl")
+            )
+        for p in files:
             yield from read_records(p)
         return
     if path.suffix == ".mmz":

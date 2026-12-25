@@ -33,6 +33,8 @@ ST = "src/market_maker/strategy.py"
 ML = "src/market_maker/ml.py"
 SC = "src/market_maker/score.py"
 SQ = "src/market_maker/seqmodel.py"
+CP = "src/market_maker/compact.py"
+RC = "src/market_maker/recorder.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
     (
@@ -258,11 +260,67 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "cfg = feature_config(spec.features)\n        if tuple(feature_names(cfg)) != spec.names:",
         "cfg = feature_config(spec.features)\n        if False:",
     ),
+    ("fit reads rows after the cut", ML, "tr = ts + horizon_us <= until_ts", "tr = ts < until_ts + 10**18"),
+    ("fit trains on labels read after the cut", ML, "tr = ts + horizon_us <= until_ts", "tr = ts < until_ts"),
     (
-        "fit reads rows after the cut",
+        "a label read at the cut is left out",
         ML,
-        "    tr = ts < until_ts\n    if int(tr.sum()) < 10",
-        "    tr = ts < until_ts + 10**18\n    if int(tr.sum()) < 10",
+        "tr = ts + horizon_us <= until_ts",
+        "tr = ts + horizon_us < until_ts",
+    ),
+    (
+        "split shares a row when the gap is 0",
+        ML,
+        "return (ts + gap_us <= split_ts) & (ts < split_ts), (ts >= split_ts)",
+        "return (ts + gap_us <= split_ts), (ts >= split_ts)",
+    ),
+    ("negative gap accepted", ML, "if gap_us < 0:", "if False:"),
+    ("gap under the horizon plus window accepted", ML, "if gap_us < need:", "if False:"),
+    ("gap equal to the horizon plus window refused", ML, "if gap_us < need:", "if gap_us <= need:"),
+    (
+        "gap check forgets the feature window",
+        ML,
+        'return max(int(h) for h in cfg["horizons_us"]) + max(windows)',
+        'return max(int(h) for h in cfg["horizons_us"])',
+    ),
+    (
+        "gap check forgets the volatility window",
+        ML,
+        'windows = [int(w) for w in cfg["windows_us"]] + [int(cfg["vol_window_us"])]',
+        'windows = [int(w) for w in cfg["windows_us"]]',
+    ),
+    ("baseline does not check the gap", CL, '    require_gap(gap, json.loads(str(d["cfg"])))\n', ""),
+    ("fit-linear does not check the gap", CL, "    require_gap(gap, cfg)\n", ""),
+    ("penalty chosen on no fold looks chosen", ML, "return best, len(splits)", "return best, folds"),
+    (
+        "label waits for a later mid",
+        FE,
+        "            while q and q[0].due[i] <= new_ts:",
+        "            while mid2 is not None and q and q[0].due[i] <= new_ts:",
+    ),
+    (
+        "row dropped for a missing mid is not counted",
+        FE,
+        '                    self.stats["dropped_no_mid"] += 1\n',
+        "",
+    ),
+    (
+        "dropped row comes back with its later labels",
+        FE,
+        "                if p.dead:\n                    continue\n",
+        "",
+    ),
+    (
+        "dropped row counted again at a gap",
+        FE,
+        "sum(1 for p in self._queues[-1] if not p.dead)",
+        "len(self._queues[-1])",
+    ),
+    (
+        "comparison counts sessions that traded, not sessions that ran both",
+        SC,
+        '{"base": base, "sessions": both}',
+        '{"base": base, "sessions": sum(1 for r in rows if r[0] > 0 or r[4] > 0)}',
     ),
     (
         "engine does not feed the sources",
@@ -322,11 +380,48 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "n = np.tanh(gi[:, 2 * hid :] + gh[:, 2 * hid :])",
     ),
     ("output not rescaled to bps", SQ, '* a["y_scale"], dtype=np.float64)', ", dtype=np.float64)"),
-    ("training windows past the cut", SQ, "    ends = ends[ts[ends] < until_ts]\n", ""),
+    ("training windows past the cut", SQ, "    ends = ends[dev[ends]]\n", ""),
+    (
+        "sequence model trains on labels read after the cut",
+        SQ,
+        "    dev = ts + horizon <= until_ts\n",
+        "    dev = ts < until_ts\n",
+    ),
+    (
+        "sequence model leaves out a label read at the cut",
+        SQ,
+        "    dev = ts + horizon <= until_ts\n",
+        "    dev = ts + horizon < until_ts\n",
+    ),
+    ("sequence fit accepts a gap under the longest horizon", SQ, "    need_gap(gap_us, horizons)\n", ""),
+    (
+        "sequence evaluation accepts a gap under the longest horizon",
+        SQ,
+        "    need_gap(gap_us, spec.horizons_us)\n",
+        "",
+    ),
+    (
+        "gap equal to the longest horizon refused",
+        SQ,
+        "if gap_us < max(horizons_us):",
+        "if gap_us <= max(horizons_us):",
+    ),
+    (
+        "fit-seq does not check the gap",
+        CL,
+        '    from market_maker.seqmodel import SeqConfig, fit_seq\n\n    d = np.load(args.path)\n    require_gap(int(args.gap_s * 1e6), json.loads(str(d["cfg"])))\n',
+        "    from market_maker.seqmodel import SeqConfig, fit_seq\n\n    d = np.load(args.path)\n",
+    ),
+    (
+        "eval-seq does not check the gap",
+        CL,
+        '    from market_maker.seqmodel import SeqSpec, evaluate_seq\n\n    d = np.load(args.path)\n    require_gap(int(args.gap_s * 1e6), json.loads(str(d["cfg"])))\n',
+        "    from market_maker.seqmodel import SeqSpec, evaluate_seq\n\n    d = np.load(args.path)\n",
+    ),
     (
         "scaler fitted on rows past the cut",
         SQ,
-        "    dev = ts < until_ts\n",
+        "    dev = ts + horizon <= until_ts\n",
         "    dev = ts < until_ts + 10**18\n",
     ),
     (
@@ -564,6 +659,32 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         'x.get("kind") == "file"]',
     ),
     # ---- recorder guards and the compact container ----
+    (
+        "message with its keys in another order stored as a row",
+        CP,
+        'return json.dumps(msg, separators=(",", ":"))',
+        'return json.dumps(msg, sort_keys=True, separators=(",", ":"))',
+    ),
+    ("store read takes a file that was never closed", RC, "if files is None:", "if True:"),
+    (
+        "store read in name order",
+        RC,
+        "        return out\n    return None",
+        "        return sorted(out)\n    return None",
+    ),
+    (
+        "one day's directory reads the whole store",
+        RC,
+        'if o.get("kind") == "file" and path in p.parents:',
+        'if o.get("kind") == "file":',
+    ),
+    (
+        "any coverage log above a directory makes it a store",
+        RC,
+        "if not log.is_file() or not (path in (root, raw) or raw in path.parents):",
+        "if not log.is_file():",
+    ),
+    ("second file of one second sorts first", SR, 'f"{base}_{n}{SUFFIX}"', 'f"{base}-{n}{SUFFIX}"'),
     (
         "recorder stops on battery",
         SR,

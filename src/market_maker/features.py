@@ -88,6 +88,7 @@ class _Pending:
     row: Row
     mid2: int
     due: list[int]  # absolute due ts per horizon
+    dead: bool = False  # a label came due while the book had no mid: the row is dropped
 
 
 @dataclass
@@ -95,7 +96,9 @@ class FeatureBuilder:
     cfg: FeatureConfig = field(default_factory=FeatureConfig)
     book: Book = field(default_factory=Book)
     seg: int = 0
-    stats: dict[str, int] = field(default_factory=lambda: {"rows": 0, "dropped_unresolved": 0, "skipped": 0})
+    stats: dict[str, int] = field(
+        default_factory=lambda: {"rows": 0, "dropped_unresolved": 0, "dropped_no_mid": 0, "skipped": 0}
+    )
 
     def __post_init__(self) -> None:
         self._live = False
@@ -162,7 +165,7 @@ class FeatureBuilder:
         return out
 
     def _drop_pending(self) -> None:
-        self.stats["dropped_unresolved"] += len(self._queues[-1])
+        self.stats["dropped_unresolved"] += sum(1 for p in self._queues[-1] if not p.dead)
         for q in self._queues:
             q.clear()
 
@@ -240,16 +243,23 @@ class FeatureBuilder:
             for q in self._queues:
                 q.append(pend)
         # labels: one queue per horizon, each in due order; a row is complete when its longest
-        # horizon resolves (horizons are ascending)
-        if mid2 is not None:
-            last = len(self._queues) - 1
-            for i, q in enumerate(self._queues):
-                while q and q[0].due[i] <= new_ts:
-                    p = q.popleft()
-                    p.row.y[i] = 1e4 * (mid2 - p.mid2) / p.mid2
-                    if i == last:
-                        self._out.append(p.row)
-                        self.stats["rows"] += 1
+        # horizon resolves (horizons are ascending). A label is the mid in force at its due
+        # time; if the book has no mid then (a side empty, or crossed) the row is dropped and
+        # counted, never filled from a later mid.
+        last = len(self._queues) - 1
+        for i, q in enumerate(self._queues):
+            while q and q[0].due[i] <= new_ts:
+                p = q.popleft()
+                if p.dead:
+                    continue
+                if mid2 is None:
+                    p.dead = True
+                    self.stats["dropped_no_mid"] += 1
+                    continue
+                p.row.y[i] = 1e4 * (mid2 - p.mid2) / p.mid2
+                if i == last:
+                    self._out.append(p.row)
+                    self.stats["rows"] += 1
 
     def _features(self, t: int, mid2: int) -> list[float]:
         top = self._top()

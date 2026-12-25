@@ -304,6 +304,7 @@ def _base_stats(tot: Sequence[float]) -> dict[str, float | None]:
         "adverse_60s_usd_per_fill_delta": adv / f - badv / bf if ok else None,
         "adverse_60s_bps_delta": 1e4 * (adv / n - badv / bn) if ok else None,
         "pnl_prefee_bps_delta": 1e4 * (pnl / n - bpnl / bn) if ok else None,
+        # as in the L3 gap, a ratio of filled notional (not of fill counts)
         "fill_ratio": n / bn if bn > 0 else None,
     }
 
@@ -314,12 +315,14 @@ def base_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[li
     base = base_agent(name)
     assert base is not None
     rows: list[tuple[float, ...]] = []
+    both = 0  # sessions that ran the agent and its twin, whether or not either traded
     for s in sessions:
         ag = s.agents.get(pair, {})
         a, b = ag.get(name), ag.get(base)
         if a is None or b is None:
             rows.append((0.0,) * 8)
             continue
+        both += 1
         rows.append(
             tuple(
                 float(v)
@@ -327,7 +330,7 @@ def base_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[li
                 for v in (x["notional_usd"], x["fills"], x["adverse_usd"]["60"], x["pnl_prefee_usd"])
             )
         )
-    out: dict[str, Any] = {"base": base, "sessions": sum(1 for r in rows if r[0] > 0 or r[4] > 0)}
+    out: dict[str, Any] = {"base": base, "sessions": both}
     out.update(_base_stats([sum(r[j] for r in rows) for j in range(8)]))
     vals: dict[str, list[float]] = {k: [] for k in BASE_KEYS}
     for sample in idx:

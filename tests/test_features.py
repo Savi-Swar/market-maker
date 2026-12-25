@@ -82,6 +82,47 @@ def test_gap_starts_a_segment_and_drops_unresolved_samples() -> None:
     assert [r.ts for r in out] == [6 * SEC] and out[0].seg == 1
 
 
+def test_a_label_due_while_the_book_has_no_mid_drops_the_row() -> None:
+    """Both asks go at 1.5 s and one comes back at 4.5 s (mid 105). The 1 s sample's labels are
+    due at 2 s and 3 s, when there is no mid: the row is dropped and counted, not filled with
+    the mid of 4.5 s. The 2 s, 3 s and 4 s samples are skipped (no mid at sample time)."""
+    fb = FeatureBuilder(CFG)
+    out = []
+    ev: list[Event] = [
+        snap(),
+        Delete(int(1.5 * SEC), 3, S, 102, 0),
+        Delete(int(1.5 * SEC), 4, S, 103, 0),
+        Add(int(4.5 * SEC), 9, S, 110, LOT),
+        Add(int(9.5 * SEC), 10, B, 98, LOT),
+    ]
+    for e in ev:
+        out += fb.push(e)
+    out += fb.finish()
+    assert [r.ts for r in out] == [5 * SEC, 6 * SEC, 7 * SEC]  # 8 s and 9 s have no 2 s label yet
+    assert all(r.y == [0.0, 0.0] for r in out)
+    assert fb.stats == {"rows": 3, "dropped_unresolved": 2, "dropped_no_mid": 1, "skipped": 3}
+
+
+def test_a_row_with_one_label_resolved_and_the_next_without_a_mid_is_dropped_once() -> None:
+    """The 1 s label of the 1 s sample resolves at 2 s; its 2 s label is due at 3 s, inside the
+    stretch with no mid. One drop, no row, and a gap afterwards does not count it again."""
+    fb = FeatureBuilder(CFG)
+    out = []
+    ev: list[Event] = [
+        snap(),
+        Delete(int(2.5 * SEC), 3, S, 102, 0),
+        Delete(int(2.5 * SEC), 4, S, 103, 0),
+        Add(int(3.5 * SEC), 9, S, 110, LOT),
+        Gap(int(3.6 * SEC), "reconnect"),
+    ]
+    for e in ev:
+        out += fb.push(e)
+    # samples at 1 s and 2 s were taken; 1 s: label 1 resolved at 2 s, label 2 due at 3 s (no
+    # mid) -> dropped. 2 s: label 1 due at 3 s (no mid) -> dropped. 3 s: skipped.
+    assert out == []
+    assert fb.stats == {"rows": 0, "dropped_unresolved": 0, "dropped_no_mid": 2, "skipped": 1}
+
+
 def _flow(seed: int, n: int = 400) -> list[Event]:
     rng = random.Random(seed)
     ev: list[Event] = [snap()]

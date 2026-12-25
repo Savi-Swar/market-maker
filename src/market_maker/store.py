@@ -17,7 +17,9 @@ detected by the jump in wall time and also ends the span.
 
 Layout under the root: ``raw/YYYY/MM/DD/<utc start>.mmz`` (compact.py; one file per hour
 within a span) and ``coverage.jsonl`` (one line per span and per pause). Each span starts
-with a ``gap`` line, so files read in name order reset the book at every span boundary.
+with a ``gap`` line, so files read in order reset the book at every span boundary. Reading the
+store as a directory (``recorder.read_records``) takes only the files with a ``file`` line,
+in the order written: a file that was never closed is not used.
 """
 
 from __future__ import annotations
@@ -128,6 +130,9 @@ class Store:
             return "battery"
         if power != "ac" and not self.limits.allow_unknown_power:
             return "power_unknown"
+        # An unknown lid state (None: a Mac with no lid, or ioreg failed) counts as open, unlike
+        # unknown power: nothing is lost by it, because a sleep is caught by the wall-clock jump
+        # in ``_Span.stop`` and ends the span, while recording on battery would drain the Mac.
         if self.probes.lid_closed():
             return "lid_closed"
         if self.probes.free(self.root) < self.limits.min_free_bytes:
@@ -145,7 +150,7 @@ class Store:
         p = d / f"{base}{SUFFIX}"
         n = 1
         while p.exists():
-            p = d / f"{base}-{n}{SUFFIX}"
+            p = d / f"{base}_{n}{SUFFIX}"  # "_" sorts after ".", so name order stays time order
             n += 1
         return p
 
