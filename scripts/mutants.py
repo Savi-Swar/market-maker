@@ -1502,8 +1502,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "cli: the graded output names its bands file",
         CL,
-        'g["bands"] = {**file_identity(args.bands), "version": bands.get("version")}',
-        'g["bands"] = {"version": bands.get("version")}',
+        'g["bands"] = {**file_identity(args.bands), "version": bands.get("version"), "pinned": pinned}',
+        'g["bands"] = {"version": bands.get("version"), "pinned": pinned}',
     ),
     (
         "cli: coverage is session hours over the window",
