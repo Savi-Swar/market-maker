@@ -187,15 +187,16 @@ def cmd_fit_linear(args: argparse.Namespace) -> int:
     return 0
 
 
+GAP_HELP = "purge gap: at least the longest horizon + the longest feature window + the model's own window"
+
+
 def cmd_fit_seq(args: argparse.Namespace) -> int:
     """Train the sequence model on the development window (needs the `train` group)."""
     import numpy as np
 
-    from market_maker.ml import require_gap
     from market_maker.seqmodel import SeqConfig, fit_seq
 
     d = np.load(args.path)
-    require_gap(int(args.gap_s * 1e6), json.loads(str(d["cfg"])))
     cfg = SeqConfig(window=args.window, epochs=args.epochs, max_train=args.max_train, threads=args.threads)
     spec = fit_seq(
         d["x"],
@@ -217,11 +218,9 @@ def cmd_eval_seq(args: argparse.Namespace) -> int:
     """Score a trained sequence model after a time split, beside a ridge on the same rows."""
     import numpy as np
 
-    from market_maker.ml import require_gap
     from market_maker.seqmodel import SeqSpec, evaluate_seq
 
     d = np.load(args.path)
-    require_gap(int(args.gap_s * 1e6), json.loads(str(d["cfg"])))
     out = evaluate_seq(
         SeqSpec.load(args.model),
         d["x"],
@@ -230,6 +229,8 @@ def cmd_eval_seq(args: argparse.Namespace) -> int:
         d["seg"],
         int(args.split_unix * 1e6),
         int(args.gap_s * 1e6),
+        tuple(str(n) for n in d["x_names"]),
+        json.loads(str(d["cfg"])),
         int(args.block_s * 1e6),
         args.reps,
     )
@@ -364,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="development window ends here: rows whose labels are read by then",
     )
-    fs.add_argument("--gap-s", type=float, default=120.0)
+    fs.add_argument("--gap-s", type=float, default=130.0, help=GAP_HELP)
     fs.add_argument("--window", type=int, default=50)
     fs.add_argument("--epochs", type=int, default=8)
     fs.add_argument("--max-train", type=int, default=400_000)
@@ -374,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
     es.add_argument("path", help=".npz from `features`")
     es.add_argument("--model", required=True)
     es.add_argument("--split-unix", type=float, required=True)
-    es.add_argument("--gap-s", type=float, default=120.0)
+    es.add_argument("--gap-s", type=float, default=130.0, help=GAP_HELP)
     es.add_argument("--block-s", type=float, default=3600.0)
     es.add_argument("--reps", type=int, default=1000)
     es.set_defaults(fn=cmd_eval_seq)

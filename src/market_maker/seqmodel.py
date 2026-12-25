@@ -6,6 +6,11 @@ Two halves, kept apart on purpose:
 - **Training** (``fit_seq``) uses PyTorch, which is a training-only dependency group. It reads
   rows before ``until_ts`` only, holds out the last part of them (after a purge gap) for
   early stopping, and returns a ``SeqSpec``: plain lists of weights, no market data.
+- **The gap** (``seq_gap_us``, DECISIONS D-20): a row of this model reads ``window`` samples,
+  each with its own feature windows, so two sets of rows are apart only if their times differ
+  by the longest label horizon + the longest feature window + (window - 1) samples. That one
+  gap separates fitting from validation inside ``fit_seq``, and the model's last training row
+  from the first test row in ``evaluate_seq``.
 - **Inference** (``SeqSpec.predict``) is numpy only, so a live session needs no PyTorch. A
   test checks it against the PyTorch forward pass.
 
@@ -24,7 +29,16 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from market_maker.ml import Standardizer, block_bootstrap, hit_rate, purged_split, r2_vs_zero, ridge_fit
+from market_maker.ml import (
+    Standardizer,
+    block_bootstrap,
+    choose_lambda,
+    hit_rate,
+    min_gap_us,
+    purged_split,
+    r2_vs_zero,
+    ridge_fit,
+)
 
 F = NDArray[np.float64]
 IA = NDArray[np.int64]
@@ -159,13 +173,29 @@ class SeqSpec:
         )
 
 
-def need_gap(gap_us: int, horizons_us: tuple[int, ...]) -> None:
-    """A purge gap shorter than the longest label horizon lets a training label be read inside
-    the validation or test rows. (The commands also ask for the feature windows: ml.require_gap.)"""
-    if gap_us < max(horizons_us):
+def seq_gap_us(features: dict[str, Any], window: int) -> int:
+    """Smallest gap that keeps a training label out of everything a later row reads: longest
+    horizon + longest feature window (``ml.min_gap_us``) + the model's own look-back."""
+    return min_gap_us(features) + (window - 1) * int(features["sample_us"])
+
+
+def need_gap(gap_us: int, features: dict[str, Any], window: int) -> None:
+    need = seq_gap_us(features, window)
+    if gap_us < need:
         raise ValueError(
-            f"gap {gap_us / 1e6:g} s is under the longest horizon ({max(horizons_us) / 1e6:g} s)"
+            f"gap {gap_us / 1e6:g} s is under the longest horizon plus the longest feature "
+            f"window plus the model's {window} samples ({need / 1e6:g} s)"
         )
+
+
+def _in_time_order(ts: IA) -> None:
+    if len(ts) > 1 and bool((np.diff(ts) < 0).any()):
+        raise ValueError("rows are not in time order")
+
+
+def same_features(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two feature configs as JSON (a tuple and a list are the same)."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def fit_seq(
@@ -181,8 +211,8 @@ def fit_seq(
 ) -> SeqSpec:
     """Train on the development window only: the rows whose labels, at every horizon, are read
     at or before ``until_ts`` (``ts + longest horizon <= until_ts``). The last ``val_frac`` of
-    that time, after a purge gap of at least the longest horizon, picks the epoch to keep
-    (early stopping). Nothing at or after ``until_ts``, features or book, is read."""
+    that time, after a purge gap of at least ``seq_gap_us``, picks the epoch to keep (early
+    stopping). Nothing at or after ``until_ts``, features or book, is read."""
     import torch
     from torch import nn
 
@@ -191,8 +221,13 @@ def fit_seq(
     horizons = tuple(int(h) for h in features["horizons_us"])
     if y.shape[1] != len(horizons):
         raise ValueError("labels do not match the feature config's horizons")
+    if x.shape[1] != len(names):
+        raise ValueError("feature columns do not match the feature names")
+    if c.window < c.kernel:
+        raise ValueError(f"a window of {c.window} samples is shorter than the kernel ({c.kernel})")
+    _in_time_order(ts)
     horizon = max(horizons)
-    need_gap(gap_us, horizons)
+    need_gap(gap_us, features, c.window)
     dev = ts + horizon <= until_ts
     if not dev.any():
         raise ValueError("no rows before the cut")
@@ -321,24 +356,42 @@ def evaluate_seq(
     seg: IA,
     split_ts: int,
     gap_us: int,
+    names: tuple[str, ...],
+    features: dict[str, Any],
     block_us: int = 3_600_000_000,
     reps: int = 1000,
 ) -> dict[str, Any]:
-    """Out-of-sample score of a trained model on rows after ``split_ts``, beside a ridge
-    fitted on rows before it, both on the same test rows (those with a whole window).
+    """Out-of-sample score of a trained model on rows after ``split_ts``, beside the ridge the
+    ``baseline`` command would fit on rows before it (same purged split, penalty chosen by
+    walk-forward inside the training rows), both on the same test rows (those with a whole
+    window).
 
-    Refuses a model trained on anything at or after the split, and a gap under the longest
-    horizon."""
-    need_gap(gap_us, spec.horizons_us)
+    Refuses: rows that are not the model's (other feature names or feature config, ``names``
+    and ``features`` being the file's own); a gap under ``seq_gap_us``; a model whose training
+    cut is after the split, or whose last training row is less than the gap before it (the
+    ridge's own training rows stop there too); a split with nothing to fit or to score."""
+    if tuple(names) != spec.names or x.shape[1] != len(spec.names):
+        raise ValueError("the rows' feature names are not the model's")
+    if not same_features(features, spec.features):
+        raise ValueError("the rows' feature config is not the model's")
+    if y.shape[1] != len(spec.horizons_us):
+        raise ValueError("labels do not match the model's horizons")
+    _in_time_order(ts)
+    need_gap(gap_us, spec.features, spec.window)
     until = int(spec.trained.get("until_ts", 2**62))
     if until > split_ts:
         raise ValueError(f"model was trained up to {until}, after the split {split_ts}")
+    last = int(spec.trained.get("last_ts", 2**62))
+    if last + gap_us > split_ts:
+        raise ValueError(
+            f"the model's last training row ({last}) is less than the gap before the split {split_ts}"
+        )
     tr, te = purged_split(ts, split_ts, gap_us)
     ends = window_ends(ts, seg, spec.window, int(spec.features["sample_us"]))
     ends = ends[te[ends]]
     out: dict[str, Any] = {"train_rows": int(tr.sum()), "test_windows": len(ends), "horizons": {}}
     if not tr.any() or len(ends) == 0:
-        return out
+        raise ValueError(f"nothing to score: {int(tr.sum())} training rows, {len(ends)} test windows")
     pred = np.concatenate(
         [spec.predict(gather(x, ends[i : i + 4096], spec.window)) for i in range(0, len(ends), 4096)]
     )
@@ -346,7 +399,8 @@ def evaluate_seq(
     tte = ts[ends]
     for j, h in enumerate(spec.horizons_us):
         yte = y[ends, j]
-        w, b = ridge_fit(st(x[tr]), y[tr, j], 1.0)
+        lam, folds = choose_lambda(x[tr], y[tr, j], ts[tr], gap_us)
+        w, b = ridge_fit(st(x[tr]), y[tr, j], lam)
         rp = st(x[ends]) @ w + b
         sp = pred[:, j]
 
@@ -361,6 +415,8 @@ def evaluate_seq(
             "seq_hit": hit_rate(yte, sp),
             "ridge_r2": r2_vs_zero(yte, rp),
             "ridge_hit": hit_rate(yte, rp),
+            "ridge_lambda": lam,
+            "ridge_lambda_folds": folds,
             "seq_minus_ridge_r2": r2_vs_zero(yte, sp) - r2_vs_zero(yte, rp),
             "seq_minus_ridge_r2_ci95": block_bootstrap(tte, delta, block_us, reps),
         }
