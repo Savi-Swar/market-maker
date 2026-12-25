@@ -2009,10 +2009,10 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         'ref = ("as" if name.startswith("naive") else "naive") + f"/{L3}"\n    tw = twin_metrics',
     ),
     (
-        "L3 gap intervals replaced by the twin's",
+        "L3 comparison has no P&L gap interval",
         SC,
-        '"ci95": {**tw["ci95"], **{k: ci[k] for k in GAP_KEYS}},',
-        '"ci95": {**{k: ci[k] for k in GAP_KEYS}, **tw["ci95"]},',
+        '"ci95": {**tw["ci95"], "pnl_gap_bps": ci["pnl_gap_bps"]},',
+        '"ci95": tw["ci95"],',
     ),
     (
         "spread delta reads the 1 s markout",

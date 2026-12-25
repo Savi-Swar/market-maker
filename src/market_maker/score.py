@@ -384,7 +384,8 @@ def base_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[li
 def l3_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[list[int]]) -> dict[str, Any]:
     """``name`` against L3 truth for the same strategy: the notional gap and P&L gap
     (``gap_metrics``) and every component's difference (``twin_metrics``). The fill ratio is
-    the same number both ways; its interval comes from the shared bootstrap either way."""
+    the same number both ways (point and interval); the P&L gap's interval comes from
+    ``bootstrap_agent``."""
     ref = f"{name.split('/', 1)[0]}/{L3}"
     tw = twin_metrics(sessions, pair, name, ref, idx)
     ci = bootstrap_agent(sessions, pair, name, idx)
@@ -392,7 +393,7 @@ def l3_metrics(sessions: Sequence[Session], pair: str, name: str, idx: list[list
         "ref": ref,
         **{k: v for k, v in tw.items() if k != "ci95"},
         **gap_metrics(sessions, pair, name),
-        "ci95": {**tw["ci95"], **{k: ci[k] for k in GAP_KEYS}},
+        "ci95": {**tw["ci95"], "pnl_gap_bps": ci["pnl_gap_bps"]},
     }
 
 
