@@ -136,11 +136,12 @@ work; it applies the same question to a live crypto venue whose public feed is o
   labels, penalty chosen inside it), the split and its smallest allowed gap, both baselines
   fitted on training rows only, the metrics and their bootstrap, the three commands, the
   scorer's comparison with the plain-mid twin, and the offline reader giving features the
-  event order a session gets. 50 of the 86 came from the verifier's own hand mutants, 31 of
-  which my tests had missed. 32 are recorder rules: each guard (battery, unknown power,
+  event order a session gets. 32 are recorder rules: each guard (battery, unknown power,
   closed lid, free-disk floor, store cap and their default values), sleep handling, file
   rotation, the coverage record of a span that never ended, the container's key-order and
   repeated-key checks, and a store read taking closed files only, in the order written.
+  50 of the 310 (49 phase 2 rules and 1 recorder rule) came from the verifier's own hand
+  mutants; 27 of those 50 had survived my tests until the verifier ran them.
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
   not a result). Each now has a rule, tests and mutants.
   - *Prints arrive late.* Prints and order messages come on two channels. 1,613 of 5,540
