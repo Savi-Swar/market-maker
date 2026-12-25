@@ -166,3 +166,23 @@ this addendum holds.
 4. **Also excluded:** dispatch run 51689959000 (20 minutes, code 2efaeb8), a plumbing check
    that its commit already excludes; named here so the list of pre-registration sessions is
    complete.
+
+## Addendum 2, 25 December 2026 11:49 UTC (before the merge and before the tag)
+
+Written after the verifier's read of commit c0419cc. Nothing above is changed.
+
+1. **What the 101 bands test.** They test sign and order of magnitude, not precision: each edge
+   is a factor of 2 (fills per hour: 4) beyond the most extreme single pilot value, so the
+   pooled pilot values sit about 2 to 5 times inside the nearer edge (inventory, two-sided, has
+   about 1 bps of room). And not all 101 are separate tests. The four B5 bands restate the four
+   B4 bands: the base-tier fee is exactly 30 bps of notional, so B5 fails exactly when B4 does,
+   unless the fee accounting itself is wrong. C5 is an accounting check that holds by
+   construction unless the ledger has a bug. That leaves 96 bands on numbers measured from the
+   feed, and those are correlated too: the five L2 models in A share each strategy's L3
+   reference, and B1, B1a and B1b are one markout at three horizons. A result is read claim
+   group by claim group (A1 to C5), with the primary eight first, not as a count of passes.
+2. **The grader checks the pin.** From the tagged commit on, `market-maker score --bands`
+   refuses to grade unless the bands file's length and sha256 equal its longest line in
+   `prereg/frozen-manifest.tsv` (the manifest beside the file) and every line for it hashes
+   the file's first <bytes> bytes, so a band edited after this push cannot be graded by the
+   scored command, even with a new manifest line added for the edited file.

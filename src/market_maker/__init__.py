@@ -12,7 +12,7 @@ from pathlib import Path
 
 from market_maker.config import Config
 from market_maker.recorder import RecordWriter, now_us, read_records
-from market_maker.score import coverage, file_identity, grade, load_report, score, select
+from market_maker.score import coverage, file_identity, grade, load_report, read_pinned, score, select
 from market_maker.session import Session
 
 
@@ -74,7 +74,18 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 def cmd_score(args: argparse.Namespace) -> int:
     """Exit status: 0 when sessions were scored (a failed band is a result, not an error;
-    it is in the output and on stderr), 2 when no session was selected."""
+    it is in the output and on stderr), 2 when no session was selected or the bands file is not
+    its pinned version (``--draft-bands`` grades an unpinned file and says so in the output)."""
+    bands_raw, pinned = None, None
+    if args.bands:
+        try:
+            if args.draft_bands:
+                bands_raw = Path(args.bands).read_bytes()
+            else:
+                bands_raw, pinned = read_pinned(args.bands)
+        except ValueError as e:
+            print(f"refused to grade: {e}", file=sys.stderr)
+            return 2
     loaded, counts = load_report(args.paths)
     sessions = select(
         loaded,
@@ -100,10 +111,10 @@ def cmd_score(args: argparse.Namespace) -> int:
         "not_selected": len(loaded) - len(sessions),
         "coverage_frac": coverage(sessions, args.since_unix, args.until_unix) if window else None,
     }
-    if args.bands:
-        bands = json.loads(Path(args.bands).read_text())
+    if args.bands and bands_raw is not None:
+        bands = json.loads(bands_raw)
         g = grade(out, bands)
-        g["bands"] = {**file_identity(args.bands), "version": bands.get("version")}
+        g["bands"] = {**file_identity(args.bands), "version": bands.get("version"), "pinned": pinned}
         out["grade"] = g
         print(f"graded: {g['passed']} pass, {g['failed']} fail, {g['no_data']} no data", file=sys.stderr)
     text = json.dumps(out, indent=1, sort_keys=True)
@@ -328,7 +339,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     sc.add_argument("--reps", type=int, default=2000)
     sc.add_argument("--out", default=None)
-    sc.add_argument("--bands", default=None, help="frozen bands JSON to grade against")
+    sc.add_argument(
+        "--bands",
+        default=None,
+        help="frozen bands JSON to grade against; refused unless it is its pinned version in the manifest beside it",
+    )
+    sc.add_argument(
+        "--draft-bands",
+        action="store_true",
+        help="grade an unpinned bands file (drafting only; the output says pinned: null)",
+    )
     sc.set_defaults(fn=cmd_score)
     fe = sub.add_parser("features", help="phase 2: feature/label rows from a local recording (local only)")
     fe.add_argument("path")

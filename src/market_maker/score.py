@@ -20,7 +20,8 @@ fixed seed. Sessions are the unit because fills inside one session are not indep
 The output names what it was made from: ``inputs`` (each session file's name, sha256, commit,
 start, length) and, from the CLI, ``selection`` (the arguments and what they left out) and
 ``grade.bands`` (the bands file's name, size, sha256 and version). A bands file that the
-grader cannot read exactly as written is an error, not a pass (``check_bands``).
+grader cannot read exactly as written is an error, not a pass (``check_bands``), and so is one
+whose bytes are not its pinned version in the manifest beside it (``read_pinned``).
 """
 
 from __future__ import annotations
@@ -505,6 +506,45 @@ def load_all(paths: Iterable[str | Path]) -> list[Session]:
 def file_identity(path: str | Path) -> dict[str, Any]:
     raw = Path(path).read_bytes()
     return {"file": Path(path).name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+MANIFEST_NAME = "frozen-manifest.tsv"
+
+
+def read_pinned(path: str | Path) -> tuple[bytes, str]:
+    """The bytes of a frozen file, read once, and its manifest key, only if they are the file's
+    pinned version: ``frozen-manifest.tsv`` in the same directory must have lines for
+    ``<directory name>/<file name>``, and the file's length and sha256 must equal the line with
+    the longest pinned length (each pushed version adds a line; an earlier version, a longer
+    file or any edit is refused), and every other line for it must hash the file's first
+    <bytes> bytes, so a pinned file can only have grown by appending: a rewrite with a new
+    manifest line for it is refused too. Raises ``ValueError`` saying which check failed."""
+    p = Path(path)
+    key = f"{p.parent.name}/{p.name}"
+    manifest = p.parent / MANIFEST_NAME
+    if not manifest.is_file():
+        raise ValueError(f"{key}: no {MANIFEST_NAME} beside it, so it is not pinned")
+    pins: list[tuple[int, str]] = []
+    for line in manifest.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 3:
+            raise ValueError(f"{MANIFEST_NAME}: malformed line {line!r}")
+        if parts[0] == key:
+            pins.append((int(parts[1]), parts[2]))
+    if not pins:
+        raise ValueError(f"{key}: not in {MANIFEST_NAME}")
+    length, sha = max(pins)
+    raw = p.read_bytes()
+    if len(raw) != length:
+        raise ValueError(f"{key}: {len(raw)} bytes, but its longest pinned version is {length}")
+    if hashlib.sha256(raw).hexdigest() != sha:
+        raise ValueError(f"{key}: sha256 differs from its pinned version ({sha[:12]})")
+    for n, s in pins:
+        if hashlib.sha256(raw[:n]).hexdigest() != s:
+            raise ValueError(f"{key}: its first {n} bytes are not its pinned version ({s[:12]})")
+    return raw, key
 
 
 # ---- grading against frozen bands ------------------------------------------------------------

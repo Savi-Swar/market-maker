@@ -868,13 +868,15 @@ def test_score_cli_uses_every_argument_and_says_what_it_scored(
     assert ci7 != ci900
     assert run("--reps", "7")["pairs"]["btcusd"]["naive/l3"]["ci95"]["pnl_prefee_bps"] == list(ci7)
     assert run("--reps", "900")["pairs"]["btcusd"]["naive/l3"]["ci95"]["pnl_prefee_bps"] == list(ci900)
-    # --bands: graded, and the output names the bands file it used
-    bands = tmp_path / "bands.json"
+    # --bands: graded, and the output names the bands file it used and its pin
+    (tmp_path / "prereg").mkdir()
+    bands = tmp_path / "prereg" / "bands.json"
     bands.write_text(
         json.dumps(
             {"version": "v7", "claims": [{"id": "c", **CLAIM, "hi": 0}, {"id": "i", "kind": "identity"}]}
         )
     )
+    pin(bands)
     assert "grade" not in run()
     capsys.readouterr()
     g = run("--bands", str(bands))["grade"]
@@ -884,12 +886,94 @@ def test_score_cli_uses_every_argument_and_says_what_it_scored(
         "bytes": len(bands.read_bytes()),
         "sha256": hashlib.sha256(bands.read_bytes()).hexdigest(),
         "version": "v7",
+        "pinned": "prereg/bands.json",
     }
     assert "graded: 1 pass, 1 fail, 0 no data" in capsys.readouterr().err
     # nothing selected is an error, and no output file is written
     out.unlink()
     assert main(["score", *paths, "--out", str(out), "--commit", "nope"]) == 2
     assert not out.exists() and "no session selected" in capsys.readouterr().err
+
+
+def pin(path: Path, manifest: Path | None = None) -> None:
+    """Add a manifest line (path, bytes, sha256) for the file as it is now."""
+    raw = path.read_bytes()
+    m = manifest or path.parent / "frozen-manifest.tsv"
+    line = f"{path.parent.name}/{path.name}\t{len(raw)}\t{hashlib.sha256(raw).hexdigest()}\n"
+    m.write_text((m.read_text() if m.exists() else "# path\tbytes\tsha256\n") + line)
+
+
+def test_the_grader_refuses_a_bands_file_that_is_not_its_pinned_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sess = str(write_session(tmp_path / "s.jsonl", {"naive/l3": agent(100, 1)}, started=100))
+    out = tmp_path / "score.json"
+    d = tmp_path / "prereg"
+    d.mkdir()
+    bands = d / "b.json"
+    text = json.dumps({"version": "v1", "claims": [{"id": "c", **CLAIM, "lo": -100, "hi": 100}]}, indent=1)
+    bands.write_text(text)
+
+    def run(*args: str) -> int:
+        if out.exists():
+            out.unlink()
+        rc = main(["score", sess, "--out", str(out), "--bands", str(bands), "--reps", "5", *args])
+        assert (rc == 0) == out.exists()  # a refusal writes no output
+        return rc
+
+    def refused(why: str) -> None:
+        capsys.readouterr()
+        assert run() == 2
+        err = capsys.readouterr().err
+        assert "refused to grade" in err and why in err, err
+
+    refused("no frozen-manifest.tsv beside it")
+    (d / "frozen-manifest.tsv").write_text("# nothing pinned\nprereg/other.json\t3\tabc\n")
+    refused("prereg/b.json: not in frozen-manifest.tsv")
+    pin(bands)
+    assert run() == 0  # the pinned file grades
+    g = json.loads(out.read_text())["grade"]
+    assert g["passed"] == 1 and g["bands"]["pinned"] == "prereg/b.json"
+    # a widened band, same length: refused on the hash
+    widened = text.replace('"hi": 100', '"hi": 900')
+    assert widened != text and len(widened) == len(text)
+    bands.write_text(widened)
+    refused("sha256 differs from its pinned version")
+    # a truncated file and a longer one: refused on the length
+    bands.write_text(text[:-1])
+    refused(f"{len(text) - 1} bytes, but its longest pinned version is {len(text)}")
+    bands.write_text(text + " ")
+    refused(f"{len(text) + 1} bytes, but its longest pinned version is {len(text)}")
+    # a second pushed version (an addendum) is graded only as the longest pin; the first is refused
+    bands.write_text(text)
+    longer = text + "\n"
+    bands.write_text(longer)
+    pin(bands)
+    assert run() == 0
+    bands.write_text(text)
+    refused(f"{len(text)} bytes, but its longest pinned version is {len(longer)}")
+    # a rewrite with its own new manifest line: the earlier pin no longer holds, refused
+    rewritten = longer.replace('"hi": 100', '"hi": 900') + "\n"
+    bands.write_text(rewritten)
+    pin(bands)
+    refused(f"its first {len(text)} bytes are not its pinned version")
+    bands.write_text(longer)
+    refused(f"{len(longer)} bytes, but its longest pinned version is {len(rewritten)}")
+    # the manifest beside the file is the one read: a pin in another directory does not count
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    loose = other / "b.json"
+    loose.write_text(text)
+    pin(bands, manifest=other / "frozen-manifest.tsv")  # a line for prereg/b.json, not elsewhere/b.json
+    bands = loose
+    refused("elsewhere/b.json: not in frozen-manifest.tsv")
+    # a malformed manifest line is an error, not a skip
+    (other / "frozen-manifest.tsv").write_text("elsewhere/b.json 12 abc\n")
+    refused("malformed line")
+    # --draft-bands grades an unpinned file and says it was not pinned
+    capsys.readouterr()
+    assert run("--draft-bands") == 0
+    assert json.loads(out.read_text())["grade"]["bands"]["pinned"] is None
 
 
 def test_a_claim_on_something_that_is_not_a_number_names_the_claim(tmp_path: Path) -> None:
