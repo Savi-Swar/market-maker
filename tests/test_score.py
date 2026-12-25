@@ -33,7 +33,7 @@ def agent(
         "notional_usd": notional,
         "pnl_prefee_usd": pnl,
         "spread_usd": spread,
-        "adverse_usd": {"1": 0.0, "10": 0.0, "60": adv60},
+        "adverse_usd": {"1": 0.5 * adv60, "10": 0.8 * adv60, "60": adv60},
         "inventory_usd": pnl - spread - adv60,
         "fees_usd": {"base": notional * 0.003, "top": 0.0},
         "identity_ok": True,
@@ -118,6 +118,41 @@ def test_pooled_metrics_and_gaps_are_ratios_of_sums(tmp_path: Path) -> None:
     fh = out["feed"]["btcusd"]
     assert (fh["chain_checked"], fh["chain_breaks"], fh["chain_breaks_per_million"]) == (1_000_000, 2, 2.0)
     assert fh["gaps"] == {"reconnect": 4}
+
+
+def test_each_component_is_compared_with_l3_in_bps_of_each_agents_own_notional(tmp_path: Path) -> None:
+    """vs_l3 deltas by hand. touch: notional 1000, spread 4, adverse 1/10/60 s -2/-3/-5,
+    inventory -1 (pnl -2), 20 fills; L3: notional 200, spread 2, adverse -1/-1.6/-2 (agent()
+    makes 1 s and 10 s half and 0.8 of the 60 s markout), inventory 1 (pnl 1), 4 fills."""
+    touch = agent(1000, -2, 20, 4.0, -5.0)
+    touch["adverse_usd"] = {"1": -2.0, "10": -3.0, "60": -5.0}
+    f = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(200, 1, 4, 2.0, -2.0), "naive/touch": touch})
+    s = load_session(f)
+    assert s is not None
+    g = score([s], reps=10)["pairs"]["btcusd"]["naive/touch"]["vs_l3"]
+    want = {
+        "spread_bps_delta": 40.0 - 100.0,  # 4/1000 against 2/200
+        "adverse_1s_bps_delta": -20.0 - (-50.0),  # -2/1000 against -1/200
+        "adverse_10s_bps_delta": -30.0 - (-80.0),  # -3/1000 against -1.6/200
+        "adverse_60s_bps_delta": -50.0 - (-100.0),
+        "inventory_bps_delta": -10.0 - 50.0,  # -1/1000 against 1/200
+        "pnl_prefee_bps_delta": -20.0 - 50.0,
+        "adverse_60s_usd_per_fill_delta": -5.0 / 20 - (-2.0 / 4),
+        "fill_ratio": 5.0,
+        "pnl_gap_bps": 1e4 * (-2 - 1) / 200,
+    }
+    for k, v in want.items():
+        assert g[k] == pytest.approx(v, rel=1e-12, abs=1e-12), k
+    assert (g["ref"], g["sessions"]) == ("naive/l3", 1)
+    # one session: no interval
+    assert all(v == (None, None) for v in g["ci95"].values())
+    # a model that never traded has no bps deltas (nothing to divide by) and a fill ratio of 0
+    quiet = write_session(tmp_path / "b.jsonl", {"naive/l3": agent(200, 1), "naive/touch": agent(0, 0, 0)})
+    q = load_session(quiet)
+    assert q is not None
+    gq = score([q], reps=10)["pairs"]["btcusd"]["naive/touch"]["vs_l3"]
+    assert gq["adverse_60s_bps_delta"] is None and gq["adverse_60s_usd_per_fill_delta"] is None
+    assert gq["fill_ratio"] == 0.0
 
 
 def test_killed_session_uses_its_last_round_and_skips_a_torn_line(tmp_path: Path) -> None:
@@ -572,22 +607,66 @@ def test_bootstrap_intervals_match_an_independent_recomputation(tmp_path: Path) 
             1e4,
         ),
     }
+    R = "naive/l3"
+
+    def adv_h(sample: list[int], name: str, h: str) -> float:
+        return sum(
+            float(ss[i].agents["btcusd"][name]["adverse_usd"][h])
+            for i in sample
+            if T in ss[i].agents["btcusd"] and R in ss[i].agents["btcusd"]
+        )
+
+    def delta(field: str | None, h: str | None = None) -> Any:
+        """Model minus L3, each in bps of its own notional, over sessions that ran both."""
+
+        def fn(s: list[int]) -> float | None:
+            n, rn = tot(s, T, "notional_usd", True), tot(s, R, "notional_usd", True)
+            if n <= 0 or rn <= 0:
+                return None
+            if field is None:
+                assert h is not None
+                return 1e4 * (adv_h(s, T, h) / n - adv_h(s, R, h) / rn)
+            return 1e4 * (tot(s, T, field, True) / n - tot(s, R, field, True) / rn)
+
+        return fn
+
+    def per_fill(s: list[int]) -> float | None:
+        f, rf = tot(s, T, "fills", True), tot(s, R, "fills", True)
+        if f <= 0 or rf <= 0:
+            return None
+        return adv_h(s, T, "60") / f - adv_h(s, R, "60") / rf
+
+    gap_stats = {
+        "fill_ratio": stats.pop("fill_ratio"),
+        "pnl_gap_bps": stats.pop("pnl_gap_bps"),
+        "spread_bps_delta": delta("spread_usd"),
+        "adverse_1s_bps_delta": delta(None, "1"),
+        "adverse_10s_bps_delta": delta(None, "10"),
+        "adverse_60s_bps_delta": delta(None, "60"),
+        "inventory_bps_delta": delta("inventory_usd"),
+        "pnl_prefee_bps_delta": delta("pnl_prefee_usd"),
+        "adverse_60s_usd_per_fill_delta": per_fill,
+    }
+    assert sorted(out["vs_l3"]["ci95"]) == sorted(gap_stats)
+    for key, fn in gap_stats.items():
+        assert out["vs_l3"][key] == pytest.approx(fn(list(range(len(ss)))), rel=1e-12), key
+    assert out["vs_l3"]["sessions"] == 3 and out["vs_l3"]["ref"] == R
     seen = 0
-    for key, fn in stats.items():
+    for key, fn in [*stats.items(), *gap_stats.items()]:
         vals = sorted(v for v in (fn(sample) for sample in idx) if v is not None)
         assert reps // 2 <= len(vals)  # some resamples have no touch session at all, most do
         want = (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])
-        got = out["vs_l3"]["ci95"][key] if key in ("fill_ratio", "pnl_gap_bps") else out["ci95"][key]
+        got = out["vs_l3"]["ci95"][key] if key in gap_stats else out["ci95"][key]
         assert got[0] == pytest.approx(want[0], rel=1e-12, abs=1e-12), key
         assert got[1] == pytest.approx(want[1], rel=1e-12, abs=1e-12), key
         assert want[0] < want[1], key  # the sessions differ, so every interval has width
         seen += 1
-    assert seen == 7
+    assert seen == 14
     # every statistic is its own: no two intervals coincide
     all_ci = [tuple(out["ci95"][k]) for k in out["ci95"]] + [
         tuple(out["vs_l3"]["ci95"][k]) for k in out["vs_l3"]["ci95"]
     ]
-    assert len(set(all_ci)) == 7
+    assert len(set(all_ci)) == 14
 
 
 def test_interval_needs_half_the_replicates_not_all() -> None:

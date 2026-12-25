@@ -319,8 +319,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "comparison counts sessions that traded, not sessions that ran both",
         SC,
-        '{"base": base, "sessions": both}',
-        '{"base": base, "sessions": sum(1 for r in rows if r[0] > 0 or r[4] > 0)}',
+        'out: dict[str, Any] = {"sessions": both}',
+        'out: dict[str, Any] = {"sessions": sum(1 for r in rows if r[0] > 0 or r[_TWIN_SUMS] > 0)}',
     ),
     (
         "engine does not feed the sources",
@@ -332,14 +332,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "twin comparison pools unpaired sessions",
         SC,
-        "if a is None or b is None:\n            rows.append((0.0,) * 8)\n            continue",
-        "if a is None and b is None:\n            rows.append((0.0,) * 8)\n            continue",
+        "if a is None or b is None:\n            rows.append((0.0,) * (2 * _TWIN_SUMS))",
+        "if a is None and b is None:\n            rows.append((0.0,) * (2 * _TWIN_SUMS))",
     ),
     (
         "per-fill delta divides by notional",
         SC,
-        '"adverse_60s_usd_per_fill_delta": adv / f - badv / bf if ok else None',
-        '"adverse_60s_usd_per_fill_delta": adv / n - badv / bn if ok else None',
+        '"adverse_60s_usd_per_fill_delta": a60 / f - ba60 / bf if f > 0 and bf > 0 else None',
+        '"adverse_60s_usd_per_fill_delta": a60 / n - ba60 / bn if f > 0 and bf > 0 else None',
     ),
     (
         "twin is the agent itself",
@@ -1988,6 +1988,98 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         CL,
         '        tuple(str(n) for n in d["x_names"]),\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
         '        tuple(str(n) for n in d["x_names"])[::-1],\n        json.loads(str(d["cfg"])),\n        int(args.block_s * 1e6),',
+    ),
+    # ---- scorer: L2 models against L3 truth, component by component ----
+    (
+        "L3 comparison has no component deltas",
+        SC,
+        "tw = twin_metrics(sessions, pair, name, ref, idx)",
+        'tw = {"ci95": {}}',
+    ),
+    (
+        "L3 comparison against the agent itself",
+        SC,
+        "tw = twin_metrics(sessions, pair, name, ref, idx)",
+        "tw = twin_metrics(sessions, pair, name, name, idx)",
+    ),
+    (
+        "L3 comparison's reference is the other strategy",
+        SC,
+        "ref = f\"{name.split('/', 1)[0]}/{L3}\"\n    tw = twin_metrics",
+        'ref = ("as" if name.startswith("naive") else "naive") + f"/{L3}"\n    tw = twin_metrics',
+    ),
+    (
+        "L3 gap intervals replaced by the twin's",
+        SC,
+        '"ci95": {**tw["ci95"], **{k: ci[k] for k in GAP_KEYS}},',
+        '"ci95": {**{k: ci[k] for k in GAP_KEYS}, **tw["ci95"]},',
+    ),
+    (
+        "spread delta reads the 1 s markout",
+        SC,
+        '"spread_bps_delta": d(sp, bsp),',
+        '"spread_bps_delta": d(a1, ba1),',
+    ),
+    (
+        "1 s delta reads the 10 s markout",
+        SC,
+        '"adverse_1s_bps_delta": d(a1, ba1),',
+        '"adverse_1s_bps_delta": d(a10, ba10),',
+    ),
+    (
+        "10 s delta reads the 60 s markout",
+        SC,
+        '"adverse_10s_bps_delta": d(a10, ba10),',
+        '"adverse_10s_bps_delta": d(a60, ba60),',
+    ),
+    (
+        "60 s delta reads the 10 s markout",
+        SC,
+        '"adverse_60s_bps_delta": d(a60, ba60),',
+        '"adverse_60s_bps_delta": d(a10, ba10),',
+    ),
+    (
+        "inventory delta reads the spread",
+        SC,
+        '"inventory_bps_delta": d(inv, binv),',
+        '"inventory_bps_delta": d(sp, bsp),',
+    ),
+    (
+        "P&L delta reads inventory",
+        SC,
+        '"pnl_prefee_bps_delta": d(pnl, bpnl),',
+        '"pnl_prefee_bps_delta": d(inv, binv),',
+    ),
+    (
+        "component delta in bps of the reference's notional",
+        SC,
+        "        return 1e4 * (x / n - bx / bn) if ok else None",
+        "        return 1e4 * (x - bx) / bn if ok else None",
+    ),
+    (
+        "component delta sign swapped",
+        SC,
+        "        return 1e4 * (x / n - bx / bn) if ok else None",
+        "        return 1e4 * (bx / bn - x / n) if ok else None",
+    ),
+    ("component delta with no traded notional", SC, "    ok = n > 0 and bn > 0\n", "    ok = bn > 0\n"),
+    (
+        "twin sums read the 10 s markout as 1 s",
+        SC,
+        '        float(adv["1"]),\n        float(adv["10"]),',
+        '        float(adv["10"]),\n        float(adv["10"]),',
+    ),
+    (
+        "twin sums read the 60 s markout as 10 s",
+        SC,
+        '        float(adv["10"]),\n        float(adv["60"]),',
+        '        float(adv["60"]),\n        float(adv["60"]),',
+    ),
+    (
+        "twin intervals for the first key only",
+        SC,
+        '    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
+        '    out["ci95"] = {k: _interval(vals[DELTA_KEYS[0]], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
     ),
 ]
 
