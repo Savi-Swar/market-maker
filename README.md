@@ -86,12 +86,15 @@ learn a sequence, and says nothing about the market. The online forecasts are co
 training rows, and tests check the two give identical features, windows and forecasts. No model has
 been trained on real data yet. Raw data for it is recorded on one laptop only (never
 published, see D-2) in a compact container, `compact.py`: about 8 bytes per order message
-against about 500 as JSON, with every message checked to decode back to the original (same
+against about 500 as JSON. Every message is checked to decode back to the original (same
 keys in the same order, same values and number types; whitespace is not kept) before it is
-accepted, and stored as received if it does not (156,442 of 156,442 lines of a real 6-minute
-recording round-trip, checked with keys sorted; with the key-order check added on 2026-12-25,
-39,795 of 39,795 order and trade messages of a 90-second live run; replaying the compact
-file gives the same session output as replaying the raw one). A read of the store uses only
+accepted, and is stored as received if it does not, or if a key is written twice. A bare
+number may read back spelled differently: about 1% of live messages carry a small amount
+that comes back in exponent form; the value, and the amount as text, are kept. Checked on
+real data: 156,442 of 156,442 lines of a 6-minute recording round-trip (with keys sorted,
+before the key-order check existed), and 39,795 of 39,795 order and trade messages of a
+90-second live run pass the key-order check added on 2026-12-25. Replaying the compact file
+gives the same session output as replaying the raw one. A read of the store uses only
 files the recorder closed. The recorder stops
 on battery power, a closed lid, low disk or a full store and logs every gap (`store.py`).
 
@@ -118,8 +121,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 280 rules in a copy of
-  HEAD; the test suite fails for all 280. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 345 rules in a copy of
+  HEAD; the test suite fails for all 345. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -132,17 +135,21 @@ work; it applies the same question to a live crypto venue whose public feed is o
   hash in the output) and the grader (inclusive bounds, missing value, identity, every way
   a bands file can be malformed, a claim on something that is not a number). 36 are the rules for
   market orders, exchange-time order, refused messages, and what counts as a usable
-  snapshot (next item). 37 are phase 2 rules: the fair-value plug-in, the feature clock, a
-  label due while the book has no mid, the fit window (cut applied to labels), the split and
-  its smallest allowed gap, the scorer's comparison with the plain-mid twin, and the offline
-  reader giving features the event order a session gets. 26 are recorder rules: each guard
-  (battery, unknown power, closed lid, free-disk floor, store cap and their default values),
-  sleep handling, file rotation, the coverage record of a span that never ended, the
-  container's key-order check, and a store read taking closed files only, in the order
-  written. 25 are sequence-model rules: the numpy forward pass against PyTorch,
-  window building, the training cut (applied to the longest label) and validation purge, the
-  smallest allowed gap, the online window's contiguity check, and the recorded validation
-  skill.
+  snapshot (next item). 86 are phase 2 rules: the fair-value plug-in, the feature clock and
+  what a sample or label at an event's own time sees, a clean start after a gap, each
+  feature's definition, a label due while the book has no mid, the fit window (cut applied to
+  labels, penalty chosen inside it), the split and its smallest allowed gap, both baselines
+  fitted on training rows only, the metrics and their bootstrap, the three commands, the
+  scorer's comparison with the plain-mid twin, and the offline reader giving features the
+  event order a session gets. 50 of the 86 came from the verifier's own hand mutants, 31 of
+  which my tests had missed. 32 are recorder rules: each guard (battery, unknown power,
+  closed lid, free-disk floor, store cap and their default values), sleep handling, file
+  rotation, the coverage record of a span that never ended, the container's key-order and
+  repeated-key checks, and a store read taking closed files only, in the order written. 35 are
+  sequence-model rules: the numpy forward pass against PyTorch, window building, the training
+  cut (applied to the longest label) and validation purge, the smallest allowed gap, the
+  online window's contiguity check, the recorded validation skill, and each argument of the
+  two commands.
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
   not a result). Each now has a rule, tests and mutants.
   - *Prints arrive late.* Prints and order messages come on two channels. 1,613 of 5,540

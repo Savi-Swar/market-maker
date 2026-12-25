@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 import random
+from pathlib import Path
 
 import pytest
 
 from market_maker.events import QTY_SCALE, Add, Change, Delete, Event, Gap, Side, Snapshot, Trade
-from market_maker.features import FeatureBuilder, FeatureConfig, build_rows, feature_names, label_names
+from market_maker.features import FeatureBuilder, FeatureConfig, Row, build_rows, feature_names, label_names
 
 B, S = Side.BID, Side.ASK
 SEC = 1_000_000
@@ -123,6 +124,96 @@ def test_a_row_with_one_label_resolved_and_the_next_without_a_mid_is_dropped_onc
     assert fb.stats == {"rows": 0, "dropped_unresolved": 0, "dropped_no_mid": 2, "skipped": 1}
 
 
+def rows_of(ev: list[Event]) -> dict[tuple[int, int], Row]:
+    return {(r.seg, r.ts): r for r in build_rows(ev, CFG)}
+
+
+def test_a_sample_at_an_events_own_time_does_not_see_the_event() -> None:
+    """The ask at 102 goes at exactly 1 s. The 1 s sample is the book before it (spread 2), and
+    its 1 s label, read at 2 s, is the move the delete made."""
+    r = rows_of([snap(), Delete(SEC, 3, S, 102, 0), Add(int(9.5 * SEC), 9, B, 98, LOT)])[(0, SEC)]
+    assert math.isclose(r.x[col("spread_bps")], 1e4 * 2 / 101)
+    assert math.isclose(r.y[0], 1e4 * 0.5 / 101)
+
+
+def test_a_label_due_at_an_events_own_time_is_the_mid_before_it() -> None:
+    """The training cut rests on this: a label read at t uses nothing stamped at t or later."""
+    r = rows_of([snap(), Delete(2 * SEC, 3, S, 102, 0), Add(int(9.5 * SEC), 9, B, 98, LOT)])[(0, SEC)]
+    assert r.y[0] == 0.0 and math.isclose(r.y[1], 1e4 * 0.5 / 101)
+
+
+def test_a_window_drops_what_is_exactly_one_window_old() -> None:
+    ev: list[Event] = [
+        snap(),
+        Trade(SEC, 1, 102, LOT, B, 77, 3),
+        Change(SEC, 3, S, 102, 2 * LOT),
+        Add(int(9.5 * SEC), 9, B, 98, LOT),
+    ]
+    r = rows_of(ev)[(0, 2 * SEC)]  # the print at 1 s is outside (1 s, 2 s) and inside (-8 s, 2 s)
+    assert r.x[col("tvol_1s")] == 0.0 and r.x[col("tvol_10s")] == 1.0
+
+
+def _after_a_gap() -> Row:
+    """Flow, a price move and two prints before a gap (the last print's timestamp still open
+    when the gap comes), then a new book at other prices: the first row of the new segment."""
+    ev: list[Event] = [
+        snap(),
+        Delete(int(0.5 * SEC), 3, S, 102, 0),
+        Trade(int(0.6 * SEC), 1, 103, LOT // 2, B, 77, 4),
+        Change(int(0.6 * SEC), 4, S, 103, LOT // 2),
+        Trade(int(1.1 * SEC), 2, 103, LOT // 4, B, 78, 4),
+        Change(int(1.1 * SEC), 4, S, 103, LOT // 4),
+        Gap(int(1.2 * SEC), "x"),
+        Snapshot(
+            int(1.5 * SEC), ((200, 2 * LOT, 11), (199, 4 * LOT, 12)), ((202, 3 * LOT, 13), (203, 1 * LOT, 14))
+        ),
+        Add(int(1.8 * SEC), 20, B, 150, LOT),
+        Add(int(9.5 * SEC), 21, B, 149, LOT),
+    ]
+    return rows_of(ev)[(1, 2 * SEC)]
+
+
+def test_no_row_carries_anything_across_a_gap() -> None:
+    r = _after_a_gap()
+    for w in ("1s", "10s"):
+        for f in ("ofi", "tvol", "tcount", "depl_bid", "depl_ask"):
+            assert r.x[col(f"{f}_{w}")] == 0.0, (f, w)  # windows and the open timestamp's flow
+    assert r.x[col("vol_bps")] == 0.0  # no return from before the gap, none across it
+    assert math.isclose(r.x[col("since_change_s")], 0.5)  # counted from the new snapshot
+    assert math.isclose(r.x[col("spread_bps")], 1e4 * 2 / 201)
+
+
+def test_a_resync_without_a_gap_starts_a_segment() -> None:
+    fb = FeatureBuilder(CFG)
+    out = []
+    ev: list[Event] = [
+        snap(),
+        Snapshot(int(1.5 * SEC), ((200, 2 * LOT, 11),), ((202, 3 * LOT, 13),)),
+        Add(int(9.5 * SEC), 21, B, 149, LOT),
+    ]
+    for e in ev:
+        out += fb.push(e)
+    out += fb.finish()
+    # the old book's 1 s sample is never taken (no event came before the resync); the first
+    # row is the new book's 2 s sample
+    assert out and all(r.seg == 1 for r in out) and min(r.ts for r in out) == 2 * SEC
+    assert fb.stats["dropped_unresolved"] == 2  # 8 s and 9 s, unresolved at the end
+
+
+def test_a_size_change_at_the_best_is_not_a_price_change() -> None:
+    ev: list[Event] = [snap(), Change(int(1.5 * SEC), 1, B, 100, 5 * LOT), Add(int(9.5 * SEC), 9, B, 98, LOT)]
+    assert math.isclose(rows_of(ev)[(0, 2 * SEC)].x[col("since_change_s")], 2.0)
+
+
+def test_a_price_move_is_not_depletion() -> None:
+    ask_gone: list[Event] = [snap(), Delete(int(1.5 * SEC), 3, S, 102, 0), Add(int(9.5 * SEC), 9, B, 98, LOT)]
+    assert rows_of(ask_gone)[(0, 2 * SEC)].x[col("depl_ask_1s")] == 0.0
+    # the best bid (4 lots) goes and the next level holds 2: smaller, at another price
+    book = Snapshot(0, ((100, 4 * LOT, 1), (99, 2 * LOT, 2)), ((102, 3 * LOT, 3), (103, 1 * LOT, 4)))
+    bid_gone: list[Event] = [book, Delete(int(1.5 * SEC), 1, B, 100, 0), Add(int(9.5 * SEC), 9, B, 98, LOT)]
+    assert rows_of(bid_gone)[(0, 2 * SEC)].x[col("depl_bid_1s")] == 0.0
+
+
 def _flow(seed: int, n: int = 400) -> list[Event]:
     rng = random.Random(seed)
     ev: list[Event] = [snap()]
@@ -229,3 +320,36 @@ def test_feature_rows_from_late_prints_are_the_rows_in_exchange_order() -> None:
     assert len(in_order["btcusd"]) > 50 and fixed == in_order
     arrival, _ = rows_from_records(late, ["btcusd"], cfg, hold_us=0)
     assert arrival != in_order
+
+
+def test_features_command_writes_the_rows_of_the_asked_clock(tmp_path: Path) -> None:
+    """`features` on a recording file: the .npz holds exactly the rows `rows_from_records`
+    gives for the clock asked on the command line, with the config that made them."""
+    import dataclasses
+    import json
+
+    import numpy as np
+
+    from market_maker import main
+    from market_maker.features import rows_from_records
+    from market_maker.ml import to_arrays
+    from tests.synth import make_flow, run_flow, to_records
+
+    recs = to_records(run_flow(make_flow(11, n=12000), snap_after=30))  # about 86 s of feed
+    src = tmp_path / "in.jsonl"
+    src.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    args = ["features", str(src), "--out-dir", str(tmp_path), "--pairs", "btcusd", "--sample-ms", "500"]
+    assert main(args) == 0
+    d = np.load(tmp_path / "btcusd.npz")
+    cfg = FeatureConfig(sample_us=500_000)
+    rows, stats = rows_from_records(recs, ["btcusd"], cfg)
+    x, y, ts, seg = to_arrays(rows["btcusd"])
+    assert len(ts) == stats["btcusd"]["rows"] > 20
+    assert (d["ts"] == ts).all() and (d["x"] == x).all() and (d["y"] == y).all() and (d["seg"] == seg).all()
+    assert (d["ts"] % 500_000 == 0).all() and (d["ts"] % 1_000_000 != 0).any()
+    assert [str(n) for n in d["x_names"]] == feature_names(cfg)
+    assert (
+        [str(n) for n in d["y_names"]] == label_names(cfg) == ["dmid_1s_bps", "dmid_10s_bps", "dmid_60s_bps"]
+    )
+    assert json.loads(str(d["cfg"])) == json.loads(json.dumps(dataclasses.asdict(cfg)))
+    assert not (tmp_path / "ethusd.npz").exists()

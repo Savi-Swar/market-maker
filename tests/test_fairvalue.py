@@ -165,6 +165,13 @@ def test_linear_model_clips_goes_quiet_when_stale_and_resets_on_a_gap() -> None:
         outs.append(model.offset_bps(ev.ts, book))
     assert max(abs(v) for v in outs) == big / 2 and model.stats["clipped"] >= 1
     last = events[-1].ts
+    assert model.fb.latest is not None
+    sampled = model.fb.latest[0]
+    stale = model.stats["stale"]
+    fresh = model.offset_bps(sampled + SEC, book)  # exactly max_age old: still used
+    assert fresh == max(-big / 2, min(big / 2, spec.predict(model.fb.latest[1]))) and fresh != 0.0
+    assert model.stats["stale"] == stale
+    assert model.offset_bps(sampled + SEC + 1, book) == 0.0 and model.stats["stale"] == stale + 1
     assert model.offset_bps(last + SEC + SEC // 5, book) == 0.0  # the newest sample is too old
     model.on_event(Gap(last, "test"))
     assert model.fb.latest is None and model.offset_bps(last, book) == 0.0

@@ -166,6 +166,8 @@ class Store:
             return
         with open(self.coverage_path) as f:
             for line in f:
+                if not line.endswith("\n"):
+                    break  # a recorder is in the middle of writing this line
                 if line.strip():
                     yield json.loads(line)
 

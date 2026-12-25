@@ -276,3 +276,49 @@ def test_a_missing_sample_breaks_the_online_window() -> None:
     assert states[15] is True  # samples 8..15
     assert all(states[k] is False for k in range(18, 25)), states  # 18..24: fewer than 8 since the hole
     assert states[25] is True  # samples 18..25
+
+
+def test_fit_seq_and_eval_seq_commands_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The two commands on a features file in the default config (labels at 1, 10 and 60 s):
+    the model file is what `fit_seq` gives for the arguments on the command line, and the
+    score is what `evaluate_seq` gives."""
+    n = 6000
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=(n, 3))
+    y = np.stack([np.roll(x[:, 0], 3), np.roll(x[:, 1], 6), np.roll(x[:, 2], 2)], axis=1)
+    y += 0.3 * rng.normal(size=(n, 3))
+    ts = 1000 * SEC + np.arange(n, dtype=np.int64) * STEP  # 1000 s .. 2200 s
+    seg = np.zeros(n, dtype=np.int64)
+    fcfg = json.loads(json.dumps(dataclasses.asdict(FeatureConfig())))
+    path, out = tmp_path / "f.npz", tmp_path / "m.json"
+    np.savez(path, x=x, y=y, ts=ts, seg=seg, x_names=["a", "b", "c"], cfg=json.dumps(fcfg))
+    args = ["--window", "12", "--epochs", "2", "--threads", "1", "--max-train", "2000", "--gap-s", "130"]
+    assert main(["fit-seq", str(path), "--out", str(out), "--until-unix", "2000", *args]) == 0
+    capsys.readouterr()
+    got = SeqSpec.load(out)
+    cfg = SeqConfig(window=12, epochs=2, threads=1, max_train=2000)
+    want = fit_seq(x, y, ts, seg, 2000 * SEC, 130 * SEC, ("a", "b", "c"), fcfg, cfg)
+    strip = lambda s: dataclasses.replace(s, trained={k: v for k, v in s.trained.items() if k != "seconds"})  # noqa: E731
+    assert strip(got) == strip(want)
+    t = got.trained
+    # rows whose 60 s label is read by 2000 s: samples 0..4700 (1000 s .. 1940 s)
+    assert (t["until_ts"], t["horizon_us"], t["gap_us"]) == (2000 * SEC, 60 * SEC, 130 * SEC)
+    assert t["last_ts"] == 1940 * SEC and t["last_label_ts"] == 2000 * SEC
+    # validation: the last 20% of 940 s, samples 3760..4700 (941 windows); fitting stops 130 s
+    # (650 samples) before it: windows ending at samples 11..3109
+    assert (t["fit_windows"], t["val_windows"]) == (3099, 941)
+    assert t["config"]["window"] == 12 and t["config"]["epochs"] == 2 and len(t["val_mse_by_epoch"]) == 2
+    assert t["config"]["max_train"] == 2000 and t["config"]["threads"] == 1
+    assert got.horizons_us == (SEC, 10 * SEC, 60 * SEC) and got.names == ("a", "b", "c")
+
+    score_args = ["--split-unix", "2000", "--gap-s", "130", "--block-s", "20", "--reps", "30"]
+    assert main(["eval-seq", str(path), "--model", str(out), *score_args]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    direct = evaluate_seq(got, x, y, ts, seg, 2000 * SEC, 130 * SEC, block_us=20 * SEC, reps=30)
+    assert shown == json.loads(json.dumps(direct))
+    # test rows are samples 5000..5999, every one with a whole window; training rows for the
+    # ridge are those 130 s or more before the split, samples 0..4350
+    assert (shown["test_windows"], shown["train_rows"]) == (1000, 4351)
+    assert sorted(shown["horizons"]) == ["10s", "1s", "60s"]
+    with pytest.raises(ValueError, match="after the split"):
+        main(["eval-seq", str(path), "--model", str(out), "--split-unix", "1999", "--gap-s", "130"])

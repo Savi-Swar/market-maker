@@ -9,7 +9,7 @@ less, and reads back as the same records.
 number of decimals, event ids as differences). Before a row is accepted it is decoded again
 and compared with the original message as JSON text without whitespace: same keys in the
 same order, same values, ints and floats kept apart. A message that does not survive that
-round trip, for any reason (a key in another place included), is stored verbatim instead
+round trip, for any reason (a key in another place or written twice included), is stored verbatim instead
 (``escapes`` counts them). Every other line (subscription replies, REST snapshots,
 book checks, gap markers) is stored verbatim.
 
@@ -20,7 +20,9 @@ block. Decoding needs the blocks in order from the start of the file (deltas car
 What is not kept: the byte-for-byte text of order and trade messages that became rows. Their
 keys, key order, values and number types (``1`` vs ``1.0``) are kept; whitespace between
 tokens and the spelling of a string or number that JSON can write two ways (``\u00e9`` vs
-``é``, ``1.50`` vs ``1.5`` as a bare number) are not.
+``é``, ``1.50`` vs ``1.5`` or ``0.00001`` vs ``1e-05`` as a bare number) are not. The number
+case is common: about 1% of live messages carry a small bare ``amount`` that reads back in
+exponent form (same value; ``amount_str`` is kept as text).
 """
 
 from __future__ import annotations
@@ -101,6 +103,18 @@ def _ununiq(v: int) -> str:
 
 def _num(s: str, as_int: bool) -> int | float:
     return int(float(s)) if as_int else float(s)
+
+
+class _RepeatedKey(ValueError):
+    pass
+
+
+def _no_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object with a key written twice cannot be rebuilt from a dict: say so."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise _RepeatedKey
+    return out
 
 
 def canon(msg: Any) -> str:
@@ -340,13 +354,18 @@ class CompactWriter:
         st = self._st
         if rec["c"] != "ws" or set(rec) != {"r", "c", "m"}:
             return "other"
+        repeated = False
         try:
-            msg = json.loads(rec["m"])
+            msg = json.loads(rec["m"], object_pairs_hook=_no_repeats)
+        except _RepeatedKey:
+            msg, repeated = json.loads(rec["m"]), True
         except (ValueError, TypeError):
             return "other"
         ev = msg.get("event") if isinstance(msg, dict) else None
         if ev not in _EVENTS and ev != "trade":
             return "other"
+        if repeated:
+            return "escape"  # a key written twice would read back once
         is_order = ev != "trade"
         try:
             row = _order_row(msg, r, st, self._new) if is_order else _trade_row(msg, r, st, self._new)

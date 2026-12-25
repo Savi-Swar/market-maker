@@ -59,7 +59,9 @@ def store_closed_files(path: Path) -> list[Path] | None:
     has on record as closed, in the order they were written. None for any other directory.
 
     A file with no ``file`` line was never closed (the recorder is still writing it, or was
-    killed): a store read leaves it out, as the coverage report does."""
+    killed): a store read leaves it out, as the coverage report does. So is a last line of the
+    log with no newline yet: a recorder is in the middle of writing it."""
+    path = path.resolve()  # a relative path has no parents to walk up to the store's root
     for root in (path, *path.parents):
         log = root / "coverage.jsonl"
         raw = root / "raw"
@@ -68,6 +70,8 @@ def store_closed_files(path: Path) -> list[Path] | None:
         out = []
         with open(log) as f:
             for line in f:
+                if not line.endswith("\n"):
+                    break
                 o = json.loads(line) if line.strip() else {}
                 p = root / str(o.get("path", ""))
                 if o.get("kind") == "file" and path in p.parents:
