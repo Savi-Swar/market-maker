@@ -15,17 +15,24 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+CL = "src/market_maker/__init__.py"
+SQR = "src/market_maker/stream.py"
+EV = "src/market_maker/events.py"
+BK = "src/market_maker/book.py"
+LV = "src/market_maker/live.py"
 Q = "src/market_maker/queue.py"
 E = "src/market_maker/engine.py"
 SE = "src/market_maker/session.py"
 C = "src/market_maker/config.py"
 W = "src/market_maker/bitstamp.py"
-SQR = "src/market_maker/stream.py"
-EV = "src/market_maker/events.py"
-BK = "src/market_maker/book.py"
-LV = "src/market_maker/live.py"
+FV = "src/market_maker/fairvalue.py"
+FE = "src/market_maker/features.py"
+ST = "src/market_maker/strategy.py"
+ML = "src/market_maker/ml.py"
+SR = "src/market_maker/store.py"
 SC = "src/market_maker/score.py"
-CL = "src/market_maker/__init__.py"
+CP = "src/market_maker/compact.py"
+RC = "src/market_maker/recorder.py"
 MUTANTS: list[tuple[str, str, str, str]] = [
     ("post-only reject", Q, "if would_cross(order, book.best(order.side.other)):", "if False:"),
     (
@@ -211,6 +218,116 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "incoming = isinstance(ev, Add) or (\n                isinstance(ev, Change) and old is not None and (old.px != ev.px or old.side != ev.side)\n            )",
         "incoming = isinstance(ev, Add)",
     ),
+    # ---- phase 2: fair value and its scorer comparison ----
+    (
+        "microprice leans the wrong way",
+        FV,
+        "micro = (b * qa + a * qb) / (qa + qb)",
+        "micro = (b * qb + a * qa) / (qa + qb)",
+    ),
+    ("strategy ignores the fair value", ST, "r_off += self.fair.offset_bps(ts, book)", "pass"),
+    ("stale forecast still used", FV, "if lat is None or ts - lat[0] > self.max_age_us:", "if lat is None:"),
+    (
+        "forecast not clipped",
+        FV,
+        "self._pred = max(-self.clip_bps, min(self.clip_bps, raw))",
+        "self._pred = raw",
+    ),
+    ("forecast skips standardizing", FV, "w * (v - m) / s for w, v, m, s", "w * v for w, v, m, s"),
+    (
+        "gap keeps the last feature sample",
+        FE,
+        "        self._live = False\n        self.latest = None",
+        "        self._live = False",
+    ),
+    ("feature name check dropped", FV, "if tuple(feature_names(cfg)) != spec.names:", "if False:"),
+    ("fit reads rows after the cut", ML, "tr = ts + horizon_us <= until_ts", "tr = ts < until_ts + 10**18"),
+    ("fit trains on labels read after the cut", ML, "tr = ts + horizon_us <= until_ts", "tr = ts < until_ts"),
+    (
+        "a label read at the cut is left out",
+        ML,
+        "tr = ts + horizon_us <= until_ts",
+        "tr = ts + horizon_us < until_ts",
+    ),
+    (
+        "split shares a row when the gap is 0",
+        ML,
+        "return (ts + gap_us <= split_ts) & (ts < split_ts), (ts >= split_ts)",
+        "return (ts + gap_us <= split_ts), (ts >= split_ts)",
+    ),
+    ("negative gap accepted", ML, "if gap_us < 0:", "if False:"),
+    ("gap under the horizon plus window accepted", ML, "if gap_us < need:", "if False:"),
+    ("gap equal to the horizon plus window refused", ML, "if gap_us < need:", "if gap_us <= need:"),
+    (
+        "gap check forgets the feature window",
+        ML,
+        'return max(int(h) for h in cfg["horizons_us"]) + max(windows)',
+        'return max(int(h) for h in cfg["horizons_us"])',
+    ),
+    (
+        "gap check forgets the volatility window",
+        ML,
+        'windows = [int(w) for w in cfg["windows_us"]] + [int(cfg["vol_window_us"])]',
+        'windows = [int(w) for w in cfg["windows_us"]]',
+    ),
+    ("baseline does not check the gap", CL, '    require_gap(gap, json.loads(str(d["cfg"])))\n', ""),
+    ("fit-linear does not check the gap", CL, "    require_gap(gap, cfg)\n", ""),
+    ("penalty chosen on no fold looks chosen", ML, "return best, len(splits)", "return best, folds"),
+    (
+        "label waits for a later mid",
+        FE,
+        "            while q and q[0].due[i] <= new_ts:",
+        "            while mid2 is not None and q and q[0].due[i] <= new_ts:",
+    ),
+    (
+        "row dropped for a missing mid is not counted",
+        FE,
+        '                    self.stats["dropped_no_mid"] += 1\n',
+        "",
+    ),
+    (
+        "dropped row comes back with its later labels",
+        FE,
+        "                if p.dead:\n                    continue\n",
+        "",
+    ),
+    (
+        "dropped row counted again at a gap",
+        FE,
+        "sum(1 for p in self._queues[-1] if not p.dead)",
+        "len(self._queues[-1])",
+    ),
+    (
+        "comparison counts sessions that traded, not sessions that ran both",
+        SC,
+        '{"base": base, "sessions": both}',
+        '{"base": base, "sessions": sum(1 for r in rows if r[0] > 0 or r[4] > 0)}',
+    ),
+    (
+        "engine does not feed the sources",
+        E,
+        "for f in self.fair:\n            f.on_event(ev)",
+        "for f in ():\n            f.on_event(ev)",
+    ),
+    ("linear agent without a model", C, "if pair in cfg.linear_models:", "if cfg.linear_models:"),
+    (
+        "twin comparison pools unpaired sessions",
+        SC,
+        "if a is None or b is None:\n            rows.append((0.0,) * 8)\n            continue",
+        "if a is None and b is None:\n            rows.append((0.0,) * 8)\n            continue",
+    ),
+    (
+        "per-fill delta divides by notional",
+        SC,
+        '"adverse_60s_usd_per_fill_delta": adv / f - badv / bf if ok else None',
+        '"adverse_60s_usd_per_fill_delta": adv / n - badv / bn if ok else None',
+    ),
+    (
+        "twin is the agent itself",
+        SC,
+        'return f"{strat.split(\':\', 1)[0]}/{model}" if ":" in strat else None',
+        'return name if ":" in strat else None',
+    ),
     # ---- third review (2026-12-24): two orders in one timestamp, the book check's measures ----
     (
         "two incoming orders are two crossings",
@@ -385,6 +502,385 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         'val = all(a.get("identity_ok", False) for a in agents)',
         'val = any(a.get("identity_ok", False) for a in agents)',
     ),
+    # ---- coverage of a span that never ended ----
+    ("span open is put on record", SR, 'store.log({"kind": "open", "start_us": start})', "pass"),
+    (
+        "each closed file is put on record",
+        SR,
+        '"kind": "file",\n                "span_start_us": self.start,',
+        '"kind": "filed",\n                "span_start_us": self.start,',
+    ),
+    ("file line counts its own records", SR, '"records": self.file_records,', '"records": self.records,'),
+    ("file line starts at its first record", SR, "        self.file_first = t\n", ""),
+    (
+        "a span that ended cleanly is not counted twice",
+        SR,
+        'if o.get("kind") != "open" or start in ended:',
+        'if o.get("kind") != "open":',
+    ),
+    (
+        "unterminated span ends at its last closed file",
+        SR,
+        '"end_us": max((int(x["last_us"]) for x in fs), default=start),',
+        '"end_us": max((int(x["first_us"]) for x in fs), default=start),',
+    ),
+    (
+        "unterminated span reads only its own files",
+        SR,
+        'x.get("kind") == "file" and int(x["span_start_us"]) == start]',
+        'x.get("kind") == "file"]',
+    ),
+    # ---- phase 2 rules from the verifier's second read of PR 3 ----
+    (
+        "sample at an event's own time sees the event",
+        FE,
+        "while self._next_sample <= new_ts:",
+        "while self._next_sample < new_ts:",
+    ),
+    (
+        "label at an event's own time is read after it",
+        FE,
+        "while q and q[0].due[i] <= new_ts:",
+        "while q and q[0].due[i] < new_ts:",
+    ),
+    (
+        "first sample taken at the snapshot's own grid point",
+        FE,
+        "self._next_sample = ev.ts - ev.ts % self.cfg.sample_us + self.cfg.sample_us",
+        "self._next_sample = ev.ts - ev.ts % self.cfg.sample_us",
+    ),
+    (
+        "flow windows survive a gap",
+        FE,
+        "        for w in self._wins:\n            w.clear()\n        self._vol.clear()",
+        "        self._vol.clear()",
+    ),
+    (
+        "volatility window survives a gap",
+        FE,
+        "        for w in self._wins:\n            w.clear()\n        self._vol.clear()",
+        "        for w in self._wins:\n            w.clear()",
+    ),
+    (
+        "window keeps what is exactly one window old",
+        FE,
+        "while self.items and self.items[0][0] <= cut:",
+        "while self.items and self.items[0][0] < cut:",
+    ),
+    (
+        "resync without a gap keeps the segment",
+        FE,
+        "(after a Gap we are reset already)\n                self._reset()",
+        "(after a Gap we are reset already)\n                pass",
+    ),
+    (
+        "open timestamp's flow survives a gap",
+        FE,
+        "        self._vol.clear()\n        self._flow = [0.0] * len(_FLOW)\n        self.book = Book()",
+        "        self._vol.clear()\n        self.book = Book()",
+    ),
+    (
+        "label in bps of the later mid",
+        FE,
+        "p.row.y[i] = 1e4 * (mid2 - p.mid2) / p.mid2",
+        "p.row.y[i] = 1e4 * (mid2 - p.mid2) / mid2",
+    ),
+    ("size change counted as a price change", FE, "if bp != pbp or ap != pap:", "if True:"),
+    (
+        "volatility return across a snapshot",
+        FE,
+        "            self._last_mid2 = self.book.mid2()\n            self._last_change_ts = ev.ts",
+        "            self._last_change_ts = ev.ts",
+    ),
+    (
+        "time since change not reset at a snapshot",
+        FE,
+        "            self._last_mid2 = self.book.mid2()\n            self._last_change_ts = ev.ts",
+        "            self._last_mid2 = self.book.mid2()",
+    ),
+    (
+        "skipped sample not counted",
+        FE,
+        '                self.stats["skipped"] += 1\n                continue',
+        "                continue",
+    ),
+    ("depth imbalance from one level", FE, "bids = heapq.nlargest(n, ", "bids = heapq.nlargest(1, "),
+    ("order-flow imbalance ask sign", FE, "e -= aq if ap <= pap else 0.0", "e += aq if ap <= pap else 0.0"),
+    ("depletion counted on a price move", FE, "if bp == pbp and bq < pbq:", "if bq < pbq:"),
+    (
+        "trade sign swapped",
+        FE,
+        "sign = 1.0 if ev.aggressor is Side.BID else -1.0",
+        "sign = -1.0 if ev.aggressor is Side.BID else 1.0",
+    ),
+    (
+        "previous top not set at a snapshot",
+        FE,
+        "            self._prev_top = self._top()\n            self._last_mid2",
+        "            self._last_mid2",
+    ),
+    (
+        "feature microprice weights swapped",
+        FE,
+        "micro = (bp * aq + ap * bq) / (aq + bq)",
+        "micro = (bp * bq + ap * aq) / (aq + bq)",
+    ),
+    (
+        "samples unresolved at the end not counted",
+        FE,
+        '        """End of input: unresolved samples are dropped."""\n        self._drop_pending()',
+        '        """End of input: unresolved samples are dropped."""',
+    ),
+    (
+        "fold validates to the end of the rows",
+        ML,
+        "va = at_or_after & (ts < edges[k + 1])",
+        "va = at_or_after",
+    ),
+    (
+        "fit scales on rows after the cut",
+        ML,
+        "    st = Standardizer.fit(x[tr])\n    w, b = ridge_fit(st(x[tr]), y[tr], lam)",
+        "    st = Standardizer.fit(x)\n    w, b = ridge_fit(st(x[tr]), y[tr], lam)",
+    ),
+    (
+        "fit chooses its penalty on rows after the cut",
+        ML,
+        "lam, folds = choose_lambda(x[tr], y[tr], ts[tr], gap_us)",
+        "lam, folds = choose_lambda(x, y, ts, gap_us)",
+    ),
+    (
+        "baseline chooses its penalty on test rows",
+        ML,
+        "lam, folds = choose_lambda(x[tr], ytr, ts[tr], gap_us)",
+        "lam, folds = choose_lambda(x, y[:, j], ts, gap_us)",
+    ),
+    (
+        "penalty folds not purged",
+        ML,
+        "splits = walk_forward(ts, folds, gap_us)",
+        "splits = walk_forward(ts, folds, 0)",
+    ),
+    (
+        "last label time is the last row's time",
+        ML,
+        '"last_label_ts": int(ts[tr].max()) + int(horizon_us),',
+        '"last_label_ts": int(ts[tr].max()),',
+    ),
+    (
+        "bootstrap resamples rows, not blocks",
+        ML,
+        "blocks = (ts - ts.min()) // block_us",
+        "blocks = np.arange(len(ts))",
+    ),
+    (
+        "bootstrap interval is 25 to 75",
+        ML,
+        "np.percentile(vals, [2.5, 97.5])",
+        "np.percentile(vals, [25, 75])",
+    ),
+    ("R2 against the mean", ML, "den = float((y**2).sum())", "den = float(((y - y.mean()) ** 2).sum())"),
+    (
+        "hit rate counts zero moves",
+        ML,
+        'nz = y != 0\n    return float("nan") if not nz.any()',
+        'nz = y == y\n    return float("nan") if not nz.any()',
+    ),
+    (
+        "test side starts after the split",
+        ML,
+        "(ts < split_ts), (ts >= split_ts)",
+        "(ts < split_ts), (ts > split_ts)",
+    ),
+    (
+        "gap edge excluded from training",
+        ML,
+        "return (ts + gap_us <= split_ts) & (ts < split_ts)",
+        "return (ts + gap_us < split_ts) & (ts < split_ts)",
+    ),
+    ("fit accepts too few rows", ML, "if int(tr.sum()) < 10 * x.shape[1]:", "if False:"),
+    ("constant feature divides by zero", ML, "np.where(sd > 0, sd, 1.0)", "sd"),
+    (
+        "logistic fitted on test rows",
+        ML,
+        "lw, lb = logistic_fit(xtr[nz], (ytr[nz] > 0).astype(np.float64), lam)",
+        "lw, lb = logistic_fit(xte, (yte > 0).astype(np.float64), lam)",
+    ),
+    (
+        "ridge fitted on test rows",
+        ML,
+        "        w, b = ridge_fit(xtr, ytr, lam)\n        pred = xte @ w + b",
+        "        w, b = ridge_fit(xte, yte, lam)\n        pred = xte @ w + b",
+    ),
+    (
+        "gap check uses the shortest horizon",
+        ML,
+        'return max(int(h) for h in cfg["horizons_us"]) + max(windows)',
+        'return min(int(h) for h in cfg["horizons_us"]) + max(windows)',
+    ),
+    ("fit-linear always reads the first label", CL, 'd["y"][:, j]', 'd["y"][:, 0]'),
+    (
+        "fit-linear cut ignores the horizon",
+        CL,
+        "int(args.until_unix * 1e6), gap, horizon_us)",
+        "int(args.until_unix * 1e6), gap, 1)",
+    ),
+    (
+        "model file names the first horizon",
+        CL,
+        '        fit["intercept"],\n        horizon_us,',
+        '        fit["intercept"],\n        int(cfg["horizons_us"][0]),',
+    ),
+    (
+        "features ignores --sample-ms",
+        CL,
+        "cfg = FeatureConfig(sample_us=int(args.sample_ms * 1000))",
+        "cfg = FeatureConfig()",
+    ),
+    (
+        "baseline ignores --split-unix",
+        CL,
+        "split = int(args.split_unix * 1e6) if args.split_unix else int(np.quantile(ts, args.split_frac))",
+        "split = int(np.quantile(ts, args.split_frac))",
+    ),
+    (
+        "fit-linear reads --until-unix in ms",
+        CL,
+        "int(args.until_unix * 1e6), gap, horizon_us)",
+        "int(args.until_unix * 1e3), gap, horizon_us)",
+    ),
+    (
+        "baseline ignores --gap-s",
+        CL,
+        "    gap = int(args.gap_s * 1e6)\n    require_gap(gap, json.loads",
+        "    gap = int(120 * 1e6)\n    require_gap(gap, json.loads",
+    ),
+    (
+        "fit-linear ignores --gap-s",
+        CL,
+        "    gap = int(args.gap_s * 1e6)\n    require_gap(gap, cfg)",
+        "    gap = int(120 * 1e6)\n    require_gap(gap, cfg)",
+    ),
+    ("model horizon check dropped", FV, "if spec.horizon_us not in cfg.horizons_us:", "if False:"),
+    (
+        "forecast stale at exactly its age limit",
+        FV,
+        "ts - lat[0] > self.max_age_us:",
+        "ts - lat[0] >= self.max_age_us:",
+    ),
+    ("forecast never refreshed", FV, "if lat[0] != self._at:", "if self._at is None:"),
+    ("model intercept dropped", FV, "return self.intercept + sum(", "return 0.0 + sum("),
+    (
+        "raw directory is not a store path",
+        RC,
+        "(path in (root, raw) or raw in path.parents)",
+        "(path == root or raw in path.parents)",
+    ),
+    (
+        "relative store path is not a store",
+        RC,
+        "    path = path.resolve()  # a relative path has no parents to walk up to the store's root\n",
+        "",
+    ),
+    (
+        "store read takes a file line still being written",
+        RC,
+        '                if not line.endswith("\\n"):\n                    break\n                o = json.loads',
+        "                o = json.loads",
+    ),
+    (
+        "coverage reads a line still being written",
+        SR,
+        '                if not line.endswith("\\n"):\n                    break  # a recorder is in the middle of writing this line\n',
+        "",
+    ),
+    (
+        "order with a key written twice stored as a row",
+        CP,
+        '        if repeated:\n            return "escape"  # a key written twice would read back once\n',
+        "",
+    ),
+    (
+        "repeated key not looked for",
+        CP,
+        'msg = json.loads(rec["m"], object_pairs_hook=_no_repeats)',
+        'msg = json.loads(rec["m"])',
+    ),
+    # ---- recorder guards and the compact container ----
+    (
+        "message with its keys in another order stored as a row",
+        CP,
+        'return json.dumps(msg, separators=(",", ":"))',
+        'return json.dumps(msg, sort_keys=True, separators=(",", ":"))',
+    ),
+    ("store read takes a file that was never closed", RC, "if files is None:", "if True:"),
+    (
+        "store read in name order",
+        RC,
+        "        return out\n    return None",
+        "        return sorted(out)\n    return None",
+    ),
+    (
+        "one day's directory reads the whole store",
+        RC,
+        'if o.get("kind") == "file" and path in p.parents:',
+        'if o.get("kind") == "file":',
+    ),
+    (
+        "any coverage log above a directory makes it a store",
+        RC,
+        "if not log.is_file() or not (path in (root, raw) or raw in path.parents):",
+        "if not log.is_file():",
+    ),
+    ("second file of one second sorts first", SR, 'f"{base}_{n}{SUFFIX}"', 'f"{base}-{n}{SUFFIX}"'),
+    (
+        "recorder stops on battery",
+        SR,
+        'if power == "battery":\n            return "battery"',
+        'if False:\n            return "battery"',
+    ),
+    (
+        "recorder stops when power is unknown",
+        SR,
+        'if power != "ac" and not self.limits.allow_unknown_power:',
+        "if False:",
+    ),
+    ("recorder stops when the lid closes", SR, "if self.probes.lid_closed():", "if False:"),
+    (
+        "recorder stops under the free-disk floor",
+        SR,
+        "if self.probes.free(self.root) < self.limits.min_free_bytes:",
+        "if False:",
+    ),
+    (
+        "recorder stops at the store cap",
+        SR,
+        ">= self.limits.cap_bytes - MARGIN_BYTES:",
+        ">= self.limits.cap_bytes * 1000:",
+    ),
+    ("store cap is 15 GB", SR, "cap_bytes: int = 15 * GB", "cap_bytes: int = 150 * GB"),
+    ("free-disk floor is 20 GiB", SR, "min_free_bytes: int = 20 * GIB", "min_free_bytes: int = 2 * GIB"),
+    ("store refuses a directory inside a git repository", SR, "if repo is not None:", "if False:"),
+    ("a sleep ends the span", SR, 'self.reason = "sleep"  # the process was frozen: the Mac slept', "pass"),
+    (
+        "a sleep span ends at its last line",
+        SR,
+        'end = max(span.last_r, span.start) if span.reason == "sleep" else clock()',
+        "end = clock()",
+    ),
+    (
+        "guards are checked while recording",
+        SR,
+        "self.reason = self.store.blocked(self.base_used + self.closed_bytes + self.writer.bytes_written)",
+        "self.reason = None",
+    ),
+    (
+        "every span starts with the gap marker",
+        SR,
+        'self.on_record({"r": start, "c": "gap", "pair": None, "m": "recorder_start"})',
+        "pass",
+    ),
+    ("files rotate", SR, "if r >= self.next_rotate:", "if False:"),
     # ---- market orders, exchange-time order, refused messages ----
     (
         "market buy prints are not capped by a size of 0",
@@ -514,6 +1010,43 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "if o.qty <= 0:  # a market order still open when its timestamp ends: nothing to rest\n                self.anomalies",
         "if False:\n                self.anomalies",
     ),
+    # ---- offline stream (features) = the session's stream ----
+    (
+        "offline stream holds events like a session",
+        SQR,
+        "held = {p: Reorder(hold_us) for p in specs}",
+        "held = {p: Reorder(0) for p in specs}",
+    ),
+    (
+        "offline stream: held events go ahead of a gap",
+        SQR,
+        "for waiting, _ in held[p].release(None):\n                        yield p, waiting",
+        "for waiting, _ in ():\n                        yield p, waiting",
+    ),
+    (
+        "offline stream: a refused message resets its pair",
+        SQR,
+        'ev = Gap(0, "parse_error")\n        if ev is None:',
+        "ev = None\n        if ev is None:",
+    ),
+    (
+        "offline stream releases what is due before the next record",
+        SQR,
+        'r = int(rec["r"])\n        yield from due(r)',
+        'r = int(rec["r"])',
+    ),
+    (
+        "offline stream ends by releasing held events",
+        SQR,
+        "        yield from due(r)\n    yield from due(None)",
+        "        yield from due(r)",
+    ),
+    (
+        "features read the session's event order",
+        FE,
+        "hold_us = round(Config().reorder_ms * 1000)",
+        "hold_us = 0",
+    ),
     (
         "scorer: out-of-order events pooled over sessions",
         SC,
@@ -543,6 +1076,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         SC,
         'off_grid += int(fp.get("off_grid_delete_prices", 0))',
         'off_grid += int(fp.get("parse_errors", 0))',
+    ),
+    (
+        "session releases what is due before the next record",
+        SE,
+        "self._release(r)  # the arrival clock moved: hand over the events that are now due",
+        "pass",
     ),
     # ---- second review of the scorer (Verifier 2, 2026-12-24) ----
     ("select: since is inclusive", SC, "s.started_unix < since_unix", "s.started_unix <= since_unix"),
@@ -791,6 +1330,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         LV,
         "                        silent_s = 0.0\n                        text = raw",
         "                        text = raw",
+    ),
+    (
+        "bands: vs_base is a boolean",
+        SC,
+        'if "vs_base" in c and not isinstance(c["vs_base"], bool):\n            raise ValueError',
+        "if False:\n            raise ValueError",
+    ),
+    (
+        "bands: one comparison per claim",
+        SC,
+        'if c.get("vs_l3") and c.get("vs_base"):\n            raise ValueError',
+        "if False:\n            raise ValueError",
     ),
     # ---- third review (Verifier 2 on 66cf02c, 2026-12-24): feed rules no test held ----
     (

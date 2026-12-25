@@ -13,6 +13,7 @@ import pytest
 from market_maker import main
 from market_maker.score import (
     _interval,
+    base_agent,
     bootstrap_agent,
     check_bands,
     grade,
@@ -231,6 +232,79 @@ def test_grade_bands_pass_fail_and_no_data(tmp_path: Path) -> None:
     assert (g["passed"], g["failed"], g["no_data"], g["total"]) == (4, 1, 1, 6)
 
 
+def test_fair_value_agent_is_compared_with_its_plain_mid_twin(tmp_path: Path) -> None:
+    assert base_agent("as:micro/l3") == "as/l3" and base_agent("as:linear/l2_back") == "as/l2_back"
+    assert base_agent("as/l3") is None and base_agent("naive/l3:queue-only") is None
+    # session 1: twin 10 fills, -5 USD adverse on 1000; micro 8 fills, -2 USD on 800
+    # session 2: twin 30 fills, -15 USD on 3000; micro 12 fills, -4 USD on 1200
+    # session 3 ran the twin only (before the fair value existed): not part of the comparison
+    files = [
+        write_session(
+            tmp_path / "a.jsonl",
+            {"as/l3": agent(1000, 1, 10, adv60=-5), "as:micro/l3": agent(800, 2, 8, adv60=-2)},
+        ),
+        write_session(
+            tmp_path / "b.jsonl",
+            {"as/l3": agent(3000, -3, 30, adv60=-15), "as:micro/l3": agent(1200, 2, 12, adv60=-4)},
+            started=2000,
+        ),
+        write_session(tmp_path / "c.jsonl", {"as/l3": agent(9000, 900, 90, adv60=-900)}, started=3000),
+        # session 4 ran both and neither traded: it is a session of the comparison and adds nothing
+        write_session(
+            tmp_path / "d.jsonl",
+            {"as/l3": agent(0, 0, 0, adv60=0), "as:micro/l3": agent(0, 0, 0, adv60=0)},
+            started=4000,
+        ),
+    ]
+    sessions = [s for s in map(load_session, files) if s is not None]
+    out = score(sessions, reps=400)
+    po = out["pairs"]["btcusd"]
+    assert "vs_base" not in po["as/l3"]
+    vb = po["as:micro/l3"]["vs_base"]
+    assert vb["base"] == "as/l3" and vb["sessions"] == 3  # the sessions that ran both
+    # per fill: micro -6/20 = -0.30, twin -20/40 = -0.50 -> +0.20 USD per fill less lost
+    assert abs(vb["adverse_60s_usd_per_fill_delta"] - 0.20) < 1e-12
+    # bps: micro -6/2000 = -30 bps, twin -20/4000 = -50 bps -> +20
+    assert abs(vb["adverse_60s_bps_delta"] - 20.0) < 1e-9
+    # pnl: micro 4/2000 = 20 bps, twin -2/4000 = -5 bps -> +25
+    assert abs(vb["pnl_prefee_bps_delta"] - 25.0) < 1e-9
+    assert abs(vb["fill_ratio"] - 0.5) < 1e-12
+    lo, hi = vb["ci95"]["adverse_60s_usd_per_fill_delta"]
+    assert lo is not None and hi is not None and lo <= 0.20 <= hi
+    bands = {
+        "version": 1,
+        "claims": [
+            {
+                "id": "f1",
+                "pair": "btcusd",
+                "agent": "as:micro/l3",
+                "vs_base": True,
+                "metric": "adverse_60s_usd_per_fill_delta",
+                "lo": 0.1,
+                "hi": 0.3,
+            },
+            {
+                "id": "f2",
+                "pair": "btcusd",
+                "agent": "as:micro/l3",
+                "vs_base": True,
+                "metric": "adverse_60s_usd_per_fill_delta",
+                "hi": 0.0,
+            },
+            {
+                "id": "f3",
+                "pair": "btcusd",
+                "agent": "as:linear/l3",
+                "vs_base": True,
+                "metric": "adverse_60s_usd_per_fill_delta",
+                "lo": 0.0,
+            },
+        ],
+    }
+    got = {r["id"]: r["result"] for r in grade(out, bands)["claims"]}
+    assert got == {"f1": "pass", "f2": "fail", "f3": "no_data"}
+
+
 def test_gap_uses_only_the_sessions_that_ran_both_agents(tmp_path: Path) -> None:
     # session 2 has no touch agent: its 300 of L3 notional is not part of the comparison
     s1 = write_session(tmp_path / "a.jsonl", {"naive/l3": agent(100, 1), "naive/touch": agent(200, 2)})
@@ -400,6 +474,8 @@ CLAIM = {"pair": "btcusd", "agent": "naive/l3", "metric": "pnl_prefee_bps"}
         ([{"id": "a", **CLAIM, "lo": True}], "not a number"),
         ([{"id": "a", **CLAIM, "lo": 2, "hi": 1}], "lo is above hi"),
         ([{"id": "a", **CLAIM, "vs_l3": "yes", "hi": 1}], "vs_l3"),
+        ([{"id": "a", **CLAIM, "vs_base": 1, "hi": 1}], "vs_base"),
+        ([{"id": "a", **CLAIM, "vs_base": True, "vs_l3": True, "hi": 1}], "two different comparisons"),
     ],
 )
 def test_grader_refuses_a_bands_file_it_would_not_read_as_written(claims: Any, why: str) -> None:
@@ -417,6 +493,7 @@ def test_a_well_formed_bands_file_is_accepted() -> None:
             "claims": [
                 {"id": "a", **CLAIM, "lo": 1, "hi": 1, "note": "equal bounds are a point claim"},
                 {"id": "b", **CLAIM, "vs_l3": False, "hi": 0.5},
+                {"id": "e", **CLAIM, "vs_base": True, "vs_l3": False, "lo": 0},
                 {"id": "c", "kind": "feed", "pair": "btcusd", "metric": "chain_breaks", "hi": 0},
                 {"id": "d", "kind": "identity", "note": "x"},
             ],

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import ClassVar
 
 from market_maker.book import Book
+from market_maker.fairvalue import FairValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,10 +130,12 @@ class AvellanedaStoikov(Strategy):
         tau_s: float = 60.0,
         requote_bps: float = 0.25,
         vol: EwmaVol | None = None,
+        fair: FairValue | None = None,
     ) -> None:
         super().__init__(lot, max_lots, tick)
         self.gamma, self.k, self.tau_s, self.requote_bps = gamma, k, tau_s, requote_bps
         self.vol = vol or EwmaVol()
+        self.fair = fair  # None: the mid (the paper's choice)
 
     def observe(self, ts: int, book: Book) -> None:
         self.vol.update(ts, book.mid2())
@@ -152,6 +155,8 @@ class AvellanedaStoikov(Strategy):
         assert b is not None and a is not None
         mid = m2 / 2
         r_off, half = self.offsets_bps(inv / self.lot)
+        if self.fair is not None:  # centre on the fair value instead of the mid
+            r_off += self.fair.offset_bps(ts, book)
         bps = mid * 1e-4
         bid = math.floor((mid + (r_off - half) * bps) / self.tick) * self.tick
         ask = math.ceil((mid + (r_off + half) * bps) / self.tick) * self.tick

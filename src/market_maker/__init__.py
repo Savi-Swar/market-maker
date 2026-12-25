@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -113,6 +115,137 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_features(args: argparse.Namespace) -> int:
+    """Phase 2 rows from a local recording; the output is market data and stays local."""
+    import numpy as np
+
+    from market_maker.features import FeatureConfig, feature_names, label_names, rows_from_records
+    from market_maker.ml import to_arrays
+
+    cfg = FeatureConfig(sample_us=int(args.sample_ms * 1000))
+    rows, stats = rows_from_records(read_records(args.path), args.pairs, cfg)
+    for p in args.pairs:
+        x, y, ts, seg = to_arrays(rows[p])
+        out = Path(args.out_dir) / f"{p}.npz"
+        np.savez_compressed(
+            out,
+            x=x,
+            y=y,
+            ts=ts,
+            seg=seg,
+            x_names=feature_names(cfg),
+            y_names=label_names(cfg),
+            cfg=json.dumps(dataclasses.asdict(cfg)),
+        )
+        print(f"{p}: {len(ts)} rows, {x.shape[1]} features, stats {stats[p]} -> {out.name}")
+    return 0
+
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    import numpy as np
+
+    from market_maker.ml import evaluate, require_gap
+
+    d = np.load(args.path)
+    ts = d["ts"]
+    split = int(args.split_unix * 1e6) if args.split_unix else int(np.quantile(ts, args.split_frac))
+    gap = int(args.gap_s * 1e6)
+    require_gap(gap, json.loads(str(d["cfg"])))
+    out = evaluate(
+        d["x"], d["y"], ts, split, gap, [str(n) for n in d["y_names"]], int(args.block_s * 1e6), args.reps
+    )
+    print(json.dumps(out, indent=1))
+    return 0
+
+
+def cmd_fit_linear(args: argparse.Namespace) -> int:
+    """Fit the linear fair-value model on the development window and save its parameters."""
+    import numpy as np
+
+    from market_maker.fairvalue import LinearSpec
+    from market_maker.ml import fit_linear, require_gap
+
+    d = np.load(args.path)
+    cfg = json.loads(str(d["cfg"]))
+    horizon_us = int(args.horizon_s * 1e6)
+    j = [int(h) for h in cfg["horizons_us"]].index(horizon_us)
+    gap = int(args.gap_s * 1e6)
+    require_gap(gap, cfg)
+    fit = fit_linear(d["x"], d["y"][:, j], d["ts"], int(args.until_unix * 1e6), gap, horizon_us)
+    spec = LinearSpec(
+        tuple(str(n) for n in d["x_names"]),
+        tuple(fit["mean"]),
+        tuple(fit["scale"]),
+        tuple(fit["weights"]),
+        fit["intercept"],
+        horizon_us,
+        cfg,
+        fit["trained"],
+    )
+    spec.save(args.out)
+    print(json.dumps({"out": args.out, "horizon_s": args.horizon_s, **fit["trained"]}, indent=1))
+    return 0
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    """Phase 2 raw recording into the local store, under the AC / lid / disk guards."""
+    import signal
+
+    from market_maker.live import run_live
+    from market_maker.store import GB, GIB, Limits, Store, record
+
+    store = Store(
+        Path(args.dir),
+        Limits(int(args.cap_gb * GB), int(args.min_free_gib * GIB), args.allow_unknown_power),
+    )
+    quit_flag = {"set": False}
+
+    async def go() -> dict[str, int]:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, lambda: quit_flag.update(set=True))
+        return await record(
+            store,
+            list(args.pairs),
+            now_us() + int(args.days * 86400e6),
+            run_live,
+            check_s=args.check_s,
+            rotate_s=args.rotate_min * 60,
+            should_quit=lambda: quit_flag["set"],
+        )
+
+    pid_path = store.root / "recorder.pid"
+    if pid_path.exists():
+        try:
+            os.kill(int(pid_path.read_text().strip()), 0)
+        except (OSError, ValueError):
+            pass  # stale file from a recorder that is gone
+        else:
+            print(f"a recorder is already running on this store (pid file {pid_path})", file=sys.stderr)
+            return 2
+    pid_path.write_text(f"{os.getpid()}\n")
+    print(
+        f"store {store.root}: {store.used_bytes() / GB:.2f} GB used, blocked now: {store.blocked()}",
+        flush=True,
+    )
+    try:
+        totals = asyncio.run(go())
+    finally:
+        pid_path.unlink(missing_ok=True)
+    print(json.dumps({"totals": totals}), flush=True)
+    return 0
+
+
+def cmd_coverage(args: argparse.Namespace) -> int:
+    from market_maker.store import Store, coverage_summary
+
+    store = Store(Path(args.dir))
+    out = coverage_summary(list(store.coverage_lines()))
+    out["store_bytes"] = store.used_bytes()
+    print(json.dumps(out, indent=1))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="market-maker", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -146,6 +279,45 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--out", default=None)
     sc.add_argument("--bands", default=None, help="frozen bands JSON to grade against")
     sc.set_defaults(fn=cmd_score)
+    fe = sub.add_parser("features", help="phase 2: feature/label rows from a local recording (local only)")
+    fe.add_argument("path")
+    fe.add_argument("--out-dir", required=True)
+    fe.add_argument("--pairs", nargs="+", default=list(Config().pairs))
+    fe.add_argument("--sample-ms", type=float, default=200.0)
+    fe.set_defaults(fn=cmd_features)
+    bl = sub.add_parser("baseline", help="phase 2: ridge + logistic baselines on a time split")
+    bl.add_argument("path", help=".npz from `features`")
+    bl.add_argument("--split-unix", type=float, default=None, help="test starts here (default: --split-frac)")
+    bl.add_argument("--split-frac", type=float, default=0.7)
+    bl.add_argument("--gap-s", type=float, default=120.0, help="longest horizon + longest window")
+    bl.add_argument("--block-s", type=float, default=3600.0)
+    bl.add_argument("--reps", type=int, default=1000)
+    bl.set_defaults(fn=cmd_baseline)
+    fl = sub.add_parser("fit-linear", help="phase 2: fit the linear fair value on the development window")
+    fl.add_argument("path", help=".npz from `features`")
+    fl.add_argument("--out", required=True, help="model parameters (JSON; no market data)")
+    fl.add_argument(
+        "--until-unix",
+        type=float,
+        required=True,
+        help="development window ends here: rows whose label is read by then",
+    )
+    fl.add_argument("--horizon-s", type=float, default=10.0)
+    fl.add_argument("--gap-s", type=float, default=120.0)
+    fl.set_defaults(fn=cmd_fit_linear)
+    rc = sub.add_parser("record", help="phase 2: record raw lines into the local store (guarded)")
+    rc.add_argument("--dir", default="~/Projects/.mm-data", help="outside every git repository")
+    rc.add_argument("--days", type=float, default=35.0)
+    rc.add_argument("--pairs", nargs="+", default=list(Config().pairs))
+    rc.add_argument("--cap-gb", type=float, default=15.0)
+    rc.add_argument("--min-free-gib", type=float, default=20.0)
+    rc.add_argument("--check-s", type=float, default=900.0)
+    rc.add_argument("--rotate-min", type=float, default=60.0)
+    rc.add_argument("--allow-unknown-power", action="store_true", help="hosts without pmset")
+    rc.set_defaults(fn=cmd_record)
+    cv = sub.add_parser("coverage", help="phase 2: hours recorded per day, gaps, spans (no market data)")
+    cv.add_argument("--dir", default="~/Projects/.mm-data")
+    cv.set_defaults(fn=cmd_coverage)
     args = ap.parse_args(argv)
     return int(args.fn(args))
 

@@ -23,9 +23,12 @@ timestamps. Putting the two channels of a pair back into exchange-time order is 
 from __future__ import annotations
 
 import heapq
+import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from typing import Any
 
+from market_maker.bitstamp import PARSE_ERRORS, PairSpec, channel_pair, parse_record
 from market_maker.events import Add, Change, Delete, Event, Gap, Snapshot, Trade
 
 Market = Add | Change | Delete | Trade
@@ -134,3 +137,47 @@ class Sequencer:
             self.last_ts = ev.ts
         self.stats["events"] += 1
         yield ev
+
+
+def exchange_order(
+    records: Iterable[dict[str, Any]], specs: dict[str, PairSpec], hold_us: int
+) -> Iterator[tuple[str, Event]]:
+    """Recorder lines -> (pair, event) in the order a session's engines get them: parsed,
+    sequenced, then put in exchange-time order. For offline use (features), so that a model
+    is fitted on the stream it will later read. A message the parser refuses resets its pair,
+    as in the session. ``test_offline_stream_is_the_session_stream`` holds the two together."""
+    seqs = {p: Sequencer() for p in specs}
+    held = {p: Reorder(hold_us) for p in specs}
+
+    def due(r: int | None) -> Iterator[tuple[str, Event]]:
+        for p, ro in held.items():
+            for e, _ in ro.release(r):
+                yield p, e
+
+    for rec in records:
+        r = int(rec["r"])
+        yield from due(r)
+        if rec["c"] == "check":
+            continue
+        try:
+            pair, ev = parse_record(rec, specs)
+        except PARSE_ERRORS:
+            pair = channel_pair(json.loads(rec["m"]).get("channel", "")) if rec["c"] == "ws" else None
+            if pair is None or pair not in specs:
+                raise
+            ev = Gap(0, "parse_error")
+        if ev is None:
+            continue
+        targets = list(specs) if (pair is None and isinstance(ev, Gap)) else [pair]
+        for p in targets:
+            if p is None or p not in seqs:
+                continue
+            for e in seqs[p].push(ev):
+                if isinstance(e, (Add, Change, Delete, Trade)):
+                    held[p].push(e, r)
+                else:
+                    for waiting, _ in held[p].release(None):
+                        yield p, waiting
+                    yield p, e
+        yield from due(r)
+    yield from due(None)
