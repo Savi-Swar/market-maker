@@ -12,6 +12,7 @@ import pytest
 
 from market_maker import main
 from market_maker.score import (
+    DELTA_KEYS,
     _interval,
     base_agent,
     bootstrap_agent,
@@ -153,6 +154,64 @@ def test_each_component_is_compared_with_l3_in_bps_of_each_agents_own_notional(t
     gq = score([q], reps=10)["pairs"]["btcusd"]["naive/touch"]["vs_l3"]
     assert gq["adverse_60s_bps_delta"] is None and gq["adverse_60s_usd_per_fill_delta"] is None
     assert gq["fill_ratio"] == 0.0
+
+
+def test_a_reference_that_ran_but_never_traded_gives_no_gap(tmp_path: Path) -> None:
+    """L3 ran (so the session is paired) but filled nothing, while touch traded: there is no
+    L3 notional to divide by, so the ratio, the gap and every delta are missing, not 0."""
+    f = write_session(
+        tmp_path / "a.jsonl", {"naive/l3": agent(0, 0, 0), "naive/touch": agent(500, 2, 5, 1.0, -1.0)}
+    )
+    s = load_session(f)
+    assert s is not None
+    g = score([s], reps=10)["pairs"]["btcusd"]["naive/touch"]["vs_l3"]
+    assert g["sessions"] == 1
+    for k in DELTA_KEYS:
+        assert g[k] is None, k
+
+
+def test_intervals_drop_replicates_with_no_paired_session(tmp_path: Path) -> None:
+    """Two of five sessions ran both agents, so about 8% of replicates hold neither of them.
+    Such a replicate has no ratio and no delta; it is left out of the interval, not counted
+    as 0. Checked against a recomputation from the shared resamples."""
+    spec = [
+        {"naive/l3": agent(100, 1, 10, 0.5, -0.2), "naive/touch": agent(150, 2, 12, 1.5, -0.4)},
+        {"naive/l3": agent(200, 1, 10, 0.5, -0.2), "naive/touch": agent(500, -3, 30, 6.0, -5.0)},
+        {"naive/l3": agent(300, 0.5, 12, 0.7, -0.1)},
+        {"naive/touch": agent(900, 4, 70, 3.0, -4.0)},
+        {"naive/l3": agent(50, 0.1, 3, 0.1, -0.1)},
+    ]
+    files = [write_session(tmp_path / f"s{i}.jsonl", ag, started=100.0 + i) for i, ag in enumerate(spec)]
+    ss = [x for x in map(load_session, files) if x]
+    reps = 400
+    idx = resamples(len(ss), reps)
+    paired = [i for i in range(len(ss)) if {"naive/l3", "naive/touch"} <= set(ss[i].agents["btcusd"])]
+    assert paired == [0, 1]
+    empty = sum(1 for sample in idx if not set(sample) & set(paired))
+    assert empty > 0.025 * reps  # enough that counting them as 0 would move the lower end
+    g = score(ss, reps=reps)["pairs"]["btcusd"]["naive/touch"]["vs_l3"]
+
+    def sums(sample: list[int], name: str, field: str) -> float:
+        return sum(float(ss[i].agents["btcusd"][name][field]) for i in sample if i in paired)
+
+    def fill_ratio(sample: list[int]) -> float | None:
+        rn = sums(sample, "naive/l3", "notional_usd")
+        return sums(sample, "naive/touch", "notional_usd") / rn if rn > 0 else None
+
+    def spread_delta(sample: list[int]) -> float | None:
+        n, rn = sums(sample, "naive/touch", "notional_usd"), sums(sample, "naive/l3", "notional_usd")
+        if n <= 0 or rn <= 0:
+            return None
+        return 1e4 * (
+            sums(sample, "naive/touch", "spread_usd") / n - sums(sample, "naive/l3", "spread_usd") / rn
+        )
+
+    for key, fn in (("fill_ratio", fill_ratio), ("spread_bps_delta", spread_delta)):
+        vals = sorted(v for v in (fn(sample) for sample in idx) if v is not None)
+        assert len(vals) == reps - empty, key
+        want = (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])
+        assert tuple(g["ci95"][key]) == pytest.approx(want, rel=1e-12), key
+        assert want[0] > 0, key  # every paired replicate is positive here; a 0 would show
 
 
 def test_killed_session_uses_its_last_round_and_skips_a_torn_line(tmp_path: Path) -> None:

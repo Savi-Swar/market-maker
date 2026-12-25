@@ -2051,6 +2051,69 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        a = s.agents.get(pair, {}).get(name)\n        if a is None:\n            rows.append((0.0,) * len(_FIELDS))",
         "        a = s.agents.get(pair, {}).get(f\"{name.split('/', 1)[0]}/l3\")\n        if a is None:\n            rows.append((0.0,) * len(_FIELDS))",
     ),
+    # ---- verifier 2's hand mutants of PR 5 (the scorer's twin comparison) ----
+    (
+        "component delta uses the model's notional for both",
+        SC,
+        "return 1e4 * (x / n - bx / bn) if ok else None",
+        "return 1e4 * (x / n - bx / n) if ok else None",
+    ),
+    ("component delta with either notional", SC, "ok = n > 0 and bn > 0\n", "ok = n > 0 or bn > 0\n"),
+    (
+        "twin sums swap the 1 s and 10 s markouts",
+        SC,
+        '        float(adv["1"]),\n        float(adv["10"]),\n',
+        '        float(adv["10"]),\n        float(adv["1"]),\n',
+    ),
+    (
+        "twin comparison keeps sessions with one agent",
+        SC,
+        "        if a is None or b is None:\n            rows.append((0.0,) * (2 * _TWIN_SUMS))",
+        "        if a is None and b is None:\n            rows.append((0.0,) * (2 * _TWIN_SUMS))",
+    ),
+    (
+        "twin comparison counts only one-agent sessions",
+        SC,
+        "            continue\n        both += 1\n",
+        "            both += 0\n            continue\n        both += 1\n",
+    ),
+    ("spread delta sign swapped", SC, '"spread_bps_delta": d(sp, bsp),', '"spread_bps_delta": d(bsp, sp),'),
+    (
+        "inventory delta reads P&L",
+        SC,
+        '"inventory_bps_delta": d(inv, binv),',
+        '"inventory_bps_delta": d(pnl, binv),',
+    ),
+    (
+        "L3 agents compared with themselves",
+        SC,
+        '            if not name.endswith(f"/{L3}"):\n                m["vs_l3"]',
+        '            if True:\n                m["vs_l3"]',
+    ),
+    (
+        "base compared with itself",
+        SC,
+        '    return {"base": base, **twin_metrics(sessions, pair, name, base, idx)}',
+        '    return {"base": base, **twin_metrics(sessions, pair, base, base, idx)}',
+    ),
+    (
+        "fill ratio 0 when the reference never traded",
+        SC,
+        '"fill_ratio": n / bn if bn > 0 else None,',
+        '"fill_ratio": n / bn if bn > 0 else 0.0,',
+    ),
+    (
+        "per-fill delta reads the 10 s markout",
+        SC,
+        '"adverse_60s_usd_per_fill_delta": a60 / f - ba60 / bf',
+        '"adverse_60s_usd_per_fill_delta": a10 / f - ba10 / bf',
+    ),
+    (
+        "replicate with no paired session counted as 0",
+        SC,
+        '            if v is not None:\n                vals[k].append(v)\n    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
+        '            if v is not None or True:\n                vals[k].append(v if v is not None else 0.0)\n    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
+    ),
 ]
 
 
