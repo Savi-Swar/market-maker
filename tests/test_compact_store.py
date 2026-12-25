@@ -198,6 +198,33 @@ def test_a_message_that_does_not_round_trip_is_kept_verbatim(tmp_path: Path, mut
     assert all(same(a, b) for a, b in zip(recs, back, strict=True))  # and the stream goes on
 
 
+def test_a_message_with_a_key_written_twice_is_kept_verbatim(tmp_path: Path) -> None:
+    """As a dict the message is the usual one, so only the text shows the repeat."""
+    recs = make_feed(7, 40)
+    picks = [
+        next(i for i, r in enumerate(recs) if r["c"] == "ws" and '"event": "order_created"' in r["m"]),
+        next(i for i, r in enumerate(recs) if r["c"] == "ws" and '"event": "trade"' in r["m"]),
+    ]
+    for n, i in enumerate(picks):
+        m = recs[i]["m"]
+        if n == 0:  # the repeat at the top level
+            twice = m[:-1] + ', "channel": ' + json.dumps(json.loads(m)["channel"]) + "}"
+        else:  # the repeat inside "data"
+            twice = m.replace('"data": {', '"data": {"id": ' + str(json.loads(m)["data"]["id"]) + ", ", 1)
+        assert twice != m and json.loads(twice) == json.loads(m)
+        recs[i] = {"r": recs[i]["r"], "c": "ws", "m": twice}
+    w = write_all(tmp_path / "k.mmz", recs)
+    back = list(read_compact(tmp_path / "k.mmz"))
+    assert w.stats["escapes"] == 2 and [back[i] for i in picks] == [recs[i] for i in picks]
+    assert all(same(a, b) for a, b in zip(recs, back, strict=True))
+    # a line that is not an order or a trade stays "verbatim", repeat or not
+    other = [{"r": 1, "c": "ws", "m": '{"event": "bts:heartbeat", "event": "bts:heartbeat"}'}]
+    w2 = write_all(tmp_path / "o.mmz", other)
+    assert (w2.stats["escapes"], w2.stats["verbatim"]) == (0, 1) and list(
+        read_compact(tmp_path / "o.mmz")
+    ) == other
+
+
 def test_a_trade_with_its_keys_in_another_order_is_kept_verbatim(tmp_path: Path) -> None:
     recs = make_feed(7, 40)
     trades = [i for i, r in enumerate(recs) if r["c"] == "ws" and '"event": "trade"' in r["m"]]
@@ -241,7 +268,9 @@ def test_directory_reads_files_in_name_order(tmp_path: Path) -> None:
     assert len(back) == len(recs) and all(same(a, b) for a, b in zip(recs, back, strict=True))
 
 
-def test_a_store_reads_its_closed_files_in_the_order_written(tmp_path: Path) -> None:
+def test_a_store_reads_its_closed_files_in_the_order_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Coverage order, not name order: an old-style "-1" name sorts before its base name. Only a
     store's own directories are read this way."""
     recs = make_feed(5, 200)
@@ -264,6 +293,19 @@ def test_a_store_reads_its_closed_files_in_the_order_written(tmp_path: Path) -> 
     assert store_closed_files(tmp_path / "s/raw/2026/12/25") == []
     assert list(read_records(tmp_path / "s/raw/2026/12/25")) == []
     assert store_closed_files(day) == [tmp_path / "s" / p for p in paths[:2]]
+    # a relative path is the same store
+    monkeypatch.chdir(tmp_path / "s/raw")
+    assert len(list(read_records("2026"))) == 2 * third and store_closed_files(Path("2026/12/25")) == []
+    monkeypatch.chdir(tmp_path / "s")
+    assert len(list(read_records("."))) == 2 * third and len(list(read_records("raw/2026/12"))) == 2 * third
+    monkeypatch.chdir(tmp_path)
+    # a last line with no newline is still being written: it does not count, whatever it says
+    with open(tmp_path / "s/coverage.jsonl", "a") as f:
+        f.write(json.dumps({"kind": "file", "span_start_us": 1, "path": paths[2]}))
+    assert len(list(read_records(tmp_path / "s"))) == 2 * third
+    with open(tmp_path / "s/coverage.jsonl", "a") as f:
+        f.write("\n" + '{"kind": "fi')  # now the third file is closed, and the next line is torn
+    assert len(list(read_records(tmp_path / "s"))) == len(recs)
     # not a store: no coverage log, or a log that is not beside this directory's raw/
     assert store_closed_files(tmp_path) is None
     other = tmp_path / "s/other"
@@ -457,6 +499,11 @@ def test_a_span_that_never_ended_is_counted_to_its_last_closed_file(tmp_path: Pa
     st.log({"kind": "span", "start_us": nxt.start, "end_us": f.t, "reason": "end", "records": 11, "bytes": 1})
     cov = coverage_summary(list(st.coverage_lines()))
     assert [s["reason"] for s in cov["spans"]] == ["unterminated", "end"]
+    # a line the recorder is still writing (no newline yet) is not read, and nothing raises
+    whole = list(st.coverage_lines())
+    with open(st.coverage_path, "a") as fh:
+        fh.write('{"kind":"span","start_us":')
+    assert list(st.coverage_lines()) == whole and coverage_summary(list(st.coverage_lines())) == cov
     assert cov["gaps"][0]["after"] == "unterminated" and cov["gaps"][0]["from_us"] == T0 + 119 * SEC
 
 
