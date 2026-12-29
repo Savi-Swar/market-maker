@@ -2305,6 +2305,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "if rel.is_absolute():",
     ),
     (
+        "snapshot: a relative path outside raw/ accepted",
+        SR,
+        'if rel.is_absolute() or rel.parts[:1] != ("raw",) or ".." in rel.parts:',
+        'if rel.is_absolute() or ".." in rel.parts:',
+    ),
+    (
         "snapshot: span-line files skipped",
         SR,
         'for p in o.get("files", []) if o["kind"] == "span" else []:',

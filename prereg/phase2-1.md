@@ -127,3 +127,27 @@ negative validation skill on BTC/USD, so this is the most likely miss.
 **Reading.** The 18 claims share data and models and are strongly correlated (S and D move
 together where R is near zero, as at 60 s), so they are read by group (R, S, D) and the four
 primary claims carry the result; a count of passes is not a score.
+
+## Addendum (29 December 2026, 18:44 UTC, before the tag)
+
+Written after the verifier's first read, before the tag `phase2-1` and before `T`. No band,
+claim, model file or scoring step changes.
+
+1. **What the sequence models were trained on.** "Trained on every development row", "trained
+   on all 46.8 development hours" and "trained on all the development data" above are true of
+   the two ridge files (842,868 and 842,869 rows) and of the ridge `eval-seq` fits itself, not
+   of the sequence models. `fit-seq` holds out the last 20% of the development windows for
+   choosing the epoch and for the validation skill: it trained on 639,754 BTC/USD and 639,755
+   ETH/USD windows before 28 December 2026 15:43:25.96 UTC (15:43:25.80 for ETH/USD), less a
+   purge gap, with a seeded sample of 400,000 of them per epoch (`max_train`), and validated
+   on the 202,624 windows after. The fold models that set the bands were trained the same way.
+2. **A span open at `T`.** Held-out spans are those that start in `[T, E)`, and the recorder
+   starts a span only when it starts or resumes, so the span running at `T` would be left out
+   whole, with all its hours after `T`. To start a span at `T`, the recorder is stopped
+   (SIGTERM, a clean end of its span) about 30 seconds after `T` and started again at once with
+   the same options and the same end (29 January 2027 02:13:38 UTC), under the same guard. The
+   held-out data are still exactly the spans that start in `[T, E)`; the result reports the
+   restart time, and the minutes recorded between `T` and the restart are lost to both windows.
+   If the Mac is on battery at `T`, the recorder is paused and the next span starts after `T`
+   anyway. If the restart fails, nothing else changes: the held-out data are whatever spans
+   start in `[T, E)`, and the result says so.

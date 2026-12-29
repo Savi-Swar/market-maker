@@ -629,6 +629,8 @@ def test_a_snapshot_takes_whole_spans_that_started_in_its_ranges(tmp_path: Path)
             "not a path under raw/",
         ),
         ('{"kind": "span", "start_us": 1, "files": ["/etc/hosts"]}', "not a path under raw/"),
+        ('{"kind": "file", "span_start_us": 1, "path": "other/x.mmz", "bytes": 3}', "not a path under raw/"),
+        ('{"kind": "span", "start_us": 1, "files": ["coverage.jsonl"]}', "not a path under raw/"),
         ('{"kind": "file", "span_start_us": 1, "path": "raw/a/1.mmz", "bytes": 3}', "the log says 3"),
     ]:
         (bad / "raw/a").mkdir(parents=True, exist_ok=True)
