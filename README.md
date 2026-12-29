@@ -66,7 +66,7 @@ maker with a clean adverse-selection breakdown is a valid result.
   The bands test sign and order of magnitude, not precision: each edge is a factor of 2 to 4
   beyond the most extreme pilot value. 4 of them restate others (after fees = before fees minus
   30 bps) and 1 is an accounting check, so a result is read claim group by claim group, not as
-  a count of passes..
+  a count of passes.
 
 ### Phase 2 (planned): a learned short-horizon fair value
 
@@ -248,8 +248,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
 
 None yet. Three unscored pilot sessions set the bands and are excluded from scoring by name
 (`prereg/forward-1.md`); the scored window starts with the first session at the pinned commit that started after the
-tag was pushed. This section will hold the scored numbers, against the frozen
-bands, when they exist.
+tag was pushed: it runs from 2026-12-25 13:34:45 UTC to 2027-01-15 13:34:45 UTC. This
+section will hold the scored numbers, against the frozen bands, when they exist.
 
 ## How to run
 
@@ -310,3 +310,11 @@ delay histogram, book-check match rates). It never contains prices, order ids or
   tier, 0.00% at the top tier); the schedule page itself was read through excerpts and is
   flagged for a direct check.
 - **Mid as fair value** for markouts and spread capture.
+- **One venue, two pairs, three weeks.** The forward test covers Bitstamp BTC/USD and ETH/USD
+  for 21 days; nothing here says how the L3-against-L2 gap behaves on another venue, another
+  instrument or another market regime.
+- **Forward-test coverage depends on GitHub's scheduler.** Sessions are scheduled every
+  6 hours, but GitHub starts them up to 6 hours late and skips some: 10 sessions started in
+  the window's first 84 hours, in which 14 slots fell. The frozen prediction
+  sets no minimum: the result is scored as it is and reports coverage as session hours over
+  the 504-hour window.
