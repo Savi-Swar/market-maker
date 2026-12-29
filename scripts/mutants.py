@@ -32,6 +32,7 @@ FE = "src/market_maker/features.py"
 ST = "src/market_maker/strategy.py"
 ML = "src/market_maker/ml.py"
 SC = "src/market_maker/score.py"
+OF = "src/market_maker/offline.py"
 SQ = "src/market_maker/seqmodel.py"
 CP = "src/market_maker/compact.py"
 RC = "src/market_maker/recorder.py"
@@ -2187,6 +2188,176 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         SC,
         '            if v is not None:\n                vals[k].append(v)\n    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
         '            if v is not None or True:\n                vals[k].append(v if v is not None else 0.0)\n    out["ci95"] = {k: _interval(vals[k], len(idx)) if idx else (None, None) for k in DELTA_KEYS}',
+    ),
+    # ---- phase 2: offline grader, store snapshot, grade-offline CLI ----
+    ("offline: lo not inclusive", OF, 'val >= c["lo"]', 'val > c["lo"]'),
+    ("offline: hi not inclusive", OF, 'val <= c["hi"]', 'val < c["hi"]'),
+    ("offline: lo ignored", OF, '(c.get("lo") is None or val >= c["lo"])', "True"),
+    ("offline: hi ignored", OF, '(c.get("hi") is None or val <= c["hi"])', "True"),
+    (
+        "offline: missing source passes",
+        OF,
+        'if c["source"] in sources else None',
+        'if c["source"] in sources else 0.0',
+    ),
+    ("offline: NaN is a value", OF, "return float(v) if math.isfinite(v) else None", "return float(v)"),
+    (
+        "offline: null is zero",
+        OF,
+        "    if v is None:\n        return None\n    if isinstance(v, bool)",
+        "    if v is None:\n        return 0.0\n    if isinstance(v, bool)",
+    ),
+    (
+        "offline: missing path is zero",
+        OF,
+        "        if not isinstance(v, dict) or key not in v:\n            return None",
+        "        if not isinstance(v, dict) or key not in v:\n            return 0.0",
+    ),
+    (
+        "offline: a flag counts as a number",
+        OF,
+        "if isinstance(v, bool) or not isinstance(v, (int, float)):\n        raise ValueError(f\"bands: claim {claim['id']}",
+        "if not isinstance(v, (int, float)):\n        raise ValueError(f\"bands: claim {claim['id']}",
+    ),
+    (
+        "offline: repeated id accepted",
+        OF,
+        "        if cid in ids:\n            raise",
+        "        if False:\n            raise",
+    ),
+    (
+        "offline: unknown key accepted",
+        OF,
+        "        if extra:\n            raise",
+        "        if False:\n            raise",
+    ),
+    (
+        "offline: no bound accepted",
+        OF,
+        "        if not bounds:\n            raise",
+        "        if False:\n            raise",
+    ),
+    ("offline: lo above hi accepted", OF, "if len(bounds) == 2 and bounds[0] > bounds[1]:", "if False:"),
+    (
+        "offline: a bool bound accepted",
+        OF,
+        "if any(isinstance(b, bool) or not isinstance(b, (int, float)) for b in bounds):",
+        "if any(not isinstance(b, (int, float)) for b in bounds):",
+    ),
+    (
+        "offline: missing source key accepted",
+        OF,
+        'missing = [k for k in ("source", "path") if',
+        'missing = [k for k in ("path",) if',
+    ),
+    (
+        "offline: no claims accepted",
+        OF,
+        "    if not isinstance(claims, list) or not claims:\n        raise",
+        "    if not isinstance(claims, list):\n        raise",
+    ),
+    (
+        "offline: failed counted as passed",
+        OF,
+        '"failed": sum(r["result"] == "fail" for r in results),',
+        '"failed": 0,',
+    ),
+    (
+        "snapshot: span taken by its end",
+        SR,
+        'key = _TIME_KEY.get(o.get("kind"))',
+        'key = "end_us" if o.get("kind") == "span" else _TIME_KEY.get(o.get("kind"))',
+    ),
+    (
+        "snapshot: range end inclusive",
+        SR,
+        "if not any(a <= t < b for a, b in ranges):",
+        "if not any(a <= t <= b for a, b in ranges):",
+    ),
+    (
+        "snapshot: only the first range",
+        SR,
+        "if not any(a <= t < b for a, b in ranges):",
+        "if not (ranges[0][0] <= t < ranges[0][1]):",
+    ),
+    (
+        "snapshot: unknown line kept",
+        SR,
+        '            if key is None:\n                raise ValueError(f"snapshot: unknown',
+        '            if key is None:\n                continue\n                raise ValueError(f"snapshot: unknown',
+    ),
+    (
+        "snapshot: size not checked",
+        SR,
+        "if size is not None and (src / rel).stat().st_size != size:",
+        "if False:",
+    ),
+    (
+        "snapshot: missing file not checked",
+        SR,
+        "        if not (src / rel).is_file():\n            raise",
+        "        if False:\n            raise",
+    ),
+    (
+        "snapshot: path escape accepted",
+        SR,
+        'if rel.is_absolute() or rel.parts[:1] != ("raw",) or ".." in rel.parts:',
+        "if rel.is_absolute():",
+    ),
+    (
+        "snapshot: span-line files skipped",
+        SR,
+        'for p in o.get("files", []) if o["kind"] == "span" else []:',
+        "for p in []:",
+    ),
+    ("snapshot: non-empty out accepted", SR, "if out.exists() and any(out.iterdir()):", "if False:"),
+    (
+        "snapshot: git out accepted",
+        SR,
+        '    if inside_git_repo(out) is not None:\n        raise ValueError(f"snapshot:',
+        '    if False:\n        raise ValueError(f"snapshot:',
+    ),
+    (
+        "snapshot: empty range accepted",
+        SR,
+        "if not ranges or any(a >= b for a, b in ranges):",
+        "if not ranges:",
+    ),
+    (
+        "snapshot: torn last line kept",
+        SR,
+        '            if not line.endswith("\\n"):\n                break\n            if not line.strip():\n                continue\n            o = json.loads(line)\n            key = _TIME_KEY',
+        '            if not line.endswith("\\n"):\n                line += "\\n"\n            if not line.strip():\n                continue\n            o = json.loads(line)\n            key = _TIME_KEY',
+    ),
+    (
+        "snapshot: pauses dropped",
+        SR,
+        '_TIME_KEY = {"open": "start_us", "span": "start_us", "file": "span_start_us", "pause": "t_us"}',
+        '_TIME_KEY = {"open": "start_us", "span": "start_us", "file": "span_start_us", "pause": "nope"}',
+    ),
+    (
+        "cli: grade-offline grades an unpinned file",
+        CL,
+        "(Path(args.bands).read_bytes(), None) if args.draft_bands else read_pinned(args.bands)",
+        "(Path(args.bands).read_bytes(), None)",
+    ),
+    (
+        "cli: grade-offline takes a name twice",
+        CL,
+        '            if name in sources:\n                raise ValueError(f"{name!r} is named twice")',
+        '            if False:\n                raise ValueError(f"{name!r} is named twice")',
+    ),
+    (
+        "cli: grade-offline accepts NAME without FILE",
+        CL,
+        "if not sep or not name or not path:",
+        "if not sep:",
+    ),
+    (
+        "cli: grade-offline records no pin",
+        CL,
+        '"version": bands.get("version"), "pinned": pinned}\n    out = {"inputs"',
+        '"version": bands.get("version"), "pinned": None}\n    out = {"inputs"',
     ),
 ]
 

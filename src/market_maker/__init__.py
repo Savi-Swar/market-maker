@@ -308,6 +308,49 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_grade_offline(args: argparse.Namespace) -> int:
+    """Grade phase 2's offline outputs (NAME=FILE) against a bands file. Exit 0 when graded (a
+    failed band is in the output), 2 when the bands file is not its pinned version or an input
+    is missing or named twice (``--draft-bands`` grades an unpinned file and says so)."""
+    from market_maker.offline import grade_offline
+    from market_maker.score import file_identity, read_pinned
+
+    try:
+        bands_raw, pinned = (
+            (Path(args.bands).read_bytes(), None) if args.draft_bands else read_pinned(args.bands)
+        )
+        sources: dict[str, object] = {}
+        inputs = []
+        for item in args.outputs:
+            name, sep, path = item.partition("=")
+            if not sep or not name or not path:
+                raise ValueError(f"{item!r} is not NAME=FILE")
+            if name in sources:
+                raise ValueError(f"{name!r} is named twice")
+            sources[name] = json.loads(Path(path).read_bytes())
+            inputs.append({"name": name, **file_identity(path)})
+    except (ValueError, OSError) as e:
+        print(f"refused to grade: {e}", file=sys.stderr)
+        return 2
+    bands = json.loads(bands_raw)
+    g = grade_offline(sources, bands)
+    g["bands"] = {**file_identity(args.bands), "version": bands.get("version"), "pinned": pinned}
+    out = {"inputs": inputs, "grade": g}
+    print(json.dumps(out, indent=1))
+    if args.out:
+        Path(args.out).write_text(json.dumps(out, indent=1) + "\n")
+    return 0
+
+
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    """Hard-link the spans of a store that started in the given ranges into a new store."""
+    from market_maker.store import snapshot
+
+    out = snapshot(Path(args.src), Path(args.out), [(int(a), int(b)) for a, b in args.range_us])
+    print(json.dumps({"out": args.out, "ranges_us": args.range_us, **out}, indent=1))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="market-maker", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -412,6 +455,25 @@ def main(argv: list[str] | None = None) -> int:
     cv = sub.add_parser("coverage", help="phase 2: hours recorded per day, gaps, spans (no market data)")
     cv.add_argument("--dir", default="~/Projects/.mm-data")
     cv.set_defaults(fn=cmd_coverage)
+    sn = sub.add_parser("snapshot", help="phase 2: a new store of the spans that started in the ranges")
+    sn.add_argument("src", help="store root")
+    sn.add_argument("--out", required=True, help="new or empty directory outside git")
+    sn.add_argument(
+        "--range-us",
+        nargs=2,
+        type=int,
+        action="append",
+        required=True,
+        metavar=("FROM", "UNTIL"),
+        help="span start in [FROM, UNTIL), unix microseconds; repeat for several",
+    )
+    sn.set_defaults(fn=cmd_snapshot)
+    go = sub.add_parser("grade-offline", help="phase 2: grade eval-seq/baseline outputs against bands")
+    go.add_argument("outputs", nargs="+", help="NAME=FILE, the names the bands file's claims use")
+    go.add_argument("--bands", required=True)
+    go.add_argument("--draft-bands", action="store_true", help="grade a bands file that is not pinned")
+    go.add_argument("--out")
+    go.set_defaults(fn=cmd_grade_offline)
     args = ap.parse_args(argv)
     return int(args.fn(args))
 

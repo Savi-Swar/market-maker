@@ -1,0 +1,149 @@
+{
+ "version": "phase2-1",
+ "claims": [
+  {
+   "id": "R-btcusd-1s",
+   "note": "secondary, rule A",
+   "source": "seq-btcusd",
+   "path": "horizons/1s/ridge_r2",
+   "lo": 0.019,
+   "hi": 0.096
+  },
+  {
+   "id": "S-btcusd-1s",
+   "note": "secondary, rule A",
+   "source": "seq-btcusd",
+   "path": "horizons/1s/seq_r2",
+   "lo": 0.009,
+   "hi": 0.069
+  },
+  {
+   "id": "D-btcusd-1s",
+   "note": "secondary, rule A",
+   "source": "seq-btcusd",
+   "path": "horizons/1s/seq_minus_ridge_r2",
+   "lo": -0.041,
+   "hi": -0.006
+  },
+  {
+   "id": "R-btcusd-10s",
+   "note": "primary, rule A",
+   "source": "seq-btcusd",
+   "path": "horizons/10s/ridge_r2",
+   "lo": 0.012,
+   "hi": 0.059
+  },
+  {
+   "id": "S-btcusd-10s",
+   "note": "secondary, rule B",
+   "source": "seq-btcusd",
+   "path": "horizons/10s/seq_r2",
+   "lo": -0.061,
+   "hi": 0.016
+  },
+  {
+   "id": "D-btcusd-10s",
+   "note": "primary, rule A",
+   "source": "seq-btcusd",
+   "path": "horizons/10s/seq_minus_ridge_r2",
+   "lo": -0.129,
+   "hi": -0.017
+  },
+  {
+   "id": "R-btcusd-60s",
+   "note": "secondary, rule B",
+   "source": "seq-btcusd",
+   "path": "horizons/60s/ridge_r2",
+   "lo": -0.021,
+   "hi": 0.022
+  },
+  {
+   "id": "S-btcusd-60s",
+   "note": "secondary, rule A",
+   "source": "seq-btcusd",
+   "path": "horizons/60s/seq_r2",
+   "lo": -0.383,
+   "hi": -0.045
+  },
+  {
+   "id": "D-btcusd-60s",
+   "note": "secondary, rule A",
+   "source": "seq-btcusd",
+   "path": "horizons/60s/seq_minus_ridge_r2",
+   "lo": -0.386,
+   "hi": -0.045
+  },
+  {
+   "id": "R-ethusd-1s",
+   "note": "secondary, rule A",
+   "source": "seq-ethusd",
+   "path": "horizons/1s/ridge_r2",
+   "lo": 0.011,
+   "hi": 0.047
+  },
+  {
+   "id": "S-ethusd-1s",
+   "note": "secondary, rule A",
+   "source": "seq-ethusd",
+   "path": "horizons/1s/seq_r2",
+   "lo": 0.012,
+   "hi": 0.06
+  },
+  {
+   "id": "D-ethusd-1s",
+   "note": "secondary, rule B",
+   "source": "seq-ethusd",
+   "path": "horizons/1s/seq_minus_ridge_r2",
+   "lo": -0.02,
+   "hi": 0.027
+  },
+  {
+   "id": "R-ethusd-10s",
+   "note": "primary, rule A",
+   "source": "seq-ethusd",
+   "path": "horizons/10s/ridge_r2",
+   "lo": 0.004,
+   "hi": 0.027
+  },
+  {
+   "id": "S-ethusd-10s",
+   "note": "secondary, rule B",
+   "source": "seq-ethusd",
+   "path": "horizons/10s/seq_r2",
+   "lo": -0.017,
+   "hi": 0.032
+  },
+  {
+   "id": "D-ethusd-10s",
+   "note": "primary, rule B",
+   "source": "seq-ethusd",
+   "path": "horizons/10s/seq_minus_ridge_r2",
+   "lo": -0.031,
+   "hi": 0.022
+  },
+  {
+   "id": "R-ethusd-60s",
+   "note": "secondary, rule B",
+   "source": "seq-ethusd",
+   "path": "horizons/60s/ridge_r2",
+   "lo": -0.02,
+   "hi": 0.021
+  },
+  {
+   "id": "S-ethusd-60s",
+   "note": "secondary, rule A",
+   "source": "seq-ethusd",
+   "path": "horizons/60s/seq_r2",
+   "lo": -0.159,
+   "hi": -0.012
+  },
+  {
+   "id": "D-ethusd-60s",
+   "note": "secondary, rule A",
+   "source": "seq-ethusd",
+   "path": "horizons/60s/seq_minus_ridge_r2",
+   "lo": -0.159,
+   "hi": -0.012
+  }
+ ]
+}

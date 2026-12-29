@@ -394,3 +394,73 @@ def coverage_summary(lines: list[dict[str, Any]], min_gap_s: float = 1.0) -> dic
         "bytes": sum(int(s["bytes"]) for s in spans),
         "records": sum(int(s["records"]) for s in spans),
     }
+
+
+# ---- snapshots -------------------------------------------------------------------------------
+_TIME_KEY = {"open": "start_us", "span": "start_us", "file": "span_start_us", "pause": "t_us"}
+
+
+def snapshot(src: str | Path, out: str | Path, ranges: list[tuple[int, int]]) -> dict[str, Any]:
+    """Copy the spans of a store that started inside ``ranges`` into a new store at ``out``.
+
+    A frozen phase 2 split names its data this way: ``ranges`` are ``[from_us, until_us)`` on a
+    span's start, so a span is taken whole or not at all (rows never start inside a span, whose
+    book snapshot is at its start). Each coverage line is kept, verbatim and in order, if its
+    span started in a range (``open``, ``span``, ``file``) or, for a ``pause``, if it happened in
+    one; a blank line is dropped, a last line with no newline is still being written and ends
+    the log, and any other kind of line is refused. The files those lines name are hard-linked
+    (they are write-once), and a ``file`` line's size must match. ``out`` must be new or empty
+    and outside git, like every store. Returns what was taken."""
+    src, out = Path(src).expanduser(), Path(out).expanduser()
+    if not ranges or any(a >= b for a, b in ranges):
+        raise ValueError(f"snapshot: each range needs from < until: {ranges}")
+    if out.exists() and any(out.iterdir()):
+        raise ValueError(f"snapshot: {out} is not empty")
+    if inside_git_repo(out) is not None:
+        raise ValueError(f"snapshot: {out} is inside a git repository: raw data stays outside git")
+    log = src / "coverage.jsonl"
+    if not log.is_file():
+        raise ValueError(f"snapshot: {src} has no coverage.jsonl, so it is not a store")
+    kept: list[str] = []
+    paths: dict[str, int | None] = {}
+    starts: set[int] = set()
+    with open(log) as f:
+        for line in f:
+            if not line.endswith("\n"):
+                break
+            if not line.strip():
+                continue
+            o = json.loads(line)
+            key = _TIME_KEY.get(o.get("kind"))
+            if key is None:
+                raise ValueError(f"snapshot: unknown coverage line {line.strip()[:80]}")
+            t = int(o[key])
+            if not any(a <= t < b for a, b in ranges):
+                continue
+            kept.append(line)
+            if o["kind"] != "pause":
+                starts.add(t)
+            if o["kind"] == "file":
+                paths[str(o["path"])] = int(o["bytes"])
+            for p in o.get("files", []) if o["kind"] == "span" else []:
+                paths.setdefault(str(p), None)
+    for p, size in paths.items():
+        rel = Path(p)
+        if rel.is_absolute() or rel.parts[:1] != ("raw",) or ".." in rel.parts:
+            raise ValueError(f"snapshot: {p} is not a path under raw/")
+        if not (src / rel).is_file():
+            raise ValueError(f"snapshot: {p} is in the log but not in the store")
+        if size is not None and (src / rel).stat().st_size != size:
+            raise ValueError(f"snapshot: {p} is {(src / rel).stat().st_size} bytes, the log says {size}")
+    (out / "raw").mkdir(parents=True, exist_ok=True)
+    for p in paths:
+        (out / p).parent.mkdir(parents=True, exist_ok=True)
+        (out / p).hardlink_to(src / p)
+    with open(out / "coverage.jsonl", "w") as f:
+        f.writelines(kept)
+    return {
+        "spans": len(starts),
+        "lines": len(kept),
+        "files": len(paths),
+        "bytes": sum((src / p).stat().st_size for p in paths),
+    }

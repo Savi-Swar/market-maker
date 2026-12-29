@@ -96,8 +96,13 @@ baseline command fits (a test on labels that are linear in the current row holds
 ridges equal, and within 0.005 of least squares in R²), on rows at least a gap after its last training
 row, where the gap also counts the model's own 10 s window; a features file made with other
 features or another config is refused. The online forecasts are computed by the same feature code that made the
-training rows, and tests check the two give identical features, windows and forecasts. No model has
-been trained on real data yet. Raw data for it is recorded on one laptop only (never
+training rows, and tests check the two give identical features, windows and forecasts. On the 46.8 development hours
+(three folds split at UTC midnights) the ridge explains 2 to 5% of the variance of the 1 s mid
+move and 1 to 3% of the 10 s move, and nothing at 60 s; the sequence model is worse than the
+ridge on BTC/USD at every horizon and about level with it on ETH/USD at 1 s and 10 s. These
+are development numbers, not results: the models trained on all of it and their bands are
+frozen in [`prereg/phase2-1.md`](prereg/phase2-1.md), to be scored once on data recorded after
+31 December 2026. Raw data for it is recorded on one laptop only (never
 published, see D-2) in a compact container, `compact.py`: about 8 bytes per order message
 against about 500 as JSON. Every message is checked to decode back to the original (same
 keys in the same order, same values and number types; whitespace is not kept) before it is
@@ -134,8 +139,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 460 rules in a copy of
-  HEAD; the test suite fails for all 460. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 494 rules in a copy of
+  HEAD; the test suite fails for all 494. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -165,7 +170,12 @@ work; it applies the same question to a live crypto venue whose public feed is o
   every field of the evaluation table and the ridge it is compared with, the checks that a
   model is scored a gap after its training and on its own features, the online window's
   contiguity and age checks, the recorded validation skill, the stated defaults, and each
-  argument of the two commands. 120 of the 460 came from the verifier's own hand mutants (50
+  argument of the two commands. 34 are the phase 2 prediction's own tools: the store snapshot
+  that names its development and held-out data (whole spans by their start, each range's
+  bounds, pauses by their time, a torn last line, unknown lines, file sizes, paths outside
+  `raw/`, a target that is not empty or is inside git) and the offline grader (inclusive
+  bounds, a missing source, path, null or non-finite value, every way its bands file can be
+  malformed, and the pin check and named inputs of `grade-offline`). 120 of the 494 came from the verifier's own hand mutants (50
   on the phase 2 and recorder rules, 27 of which had survived my tests; 58 on the sequence
   model, taken from a list of 62 of which 33 had survived; 12 on the scorer's comparison
   with L3 truth, taken from a list of 13 of which 3 had survived, one of them equivalent).
