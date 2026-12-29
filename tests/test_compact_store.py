@@ -544,3 +544,99 @@ def test_record_command_refuses_a_second_recorder_on_one_store(tmp_path: Path) -
     (d / "recorder.pid").write_text(f"{os.getpid()}\n")  # a live process holds the store
     assert main(["record", "--dir", str(d), "--days", "0"]) == 2
     assert not list((d / "raw").rglob("*.mmz"))
+
+
+def test_a_snapshot_takes_whole_spans_that_started_in_its_ranges(tmp_path: Path) -> None:
+    """Spans by their start, whole (a span that runs past a range's end comes with all its
+    files), pauses by their time; lines verbatim and in order; files hard-linked; refusals."""
+    from market_maker import main
+    from market_maker.store import snapshot
+
+    src = tmp_path / "s"
+    feed = make_feed(3, 300)
+    parts = [feed[i * 50 : (i + 1) * 50] for i in range(6)]
+    starts = [100, 200, 300]  # three spans; span 2 has two files
+    files = {100: ["raw/a/1.mmz"], 200: ["raw/a/2.mmz", "raw/b/3.mmz"], 300: ["raw/b/4.mmz"]}
+    lines: list[str] = []
+    k = 0
+    for st in starts:
+        lines.append(json.dumps({"kind": "open", "start_us": st}))
+        for p in files[st]:
+            (src / p).parent.mkdir(parents=True, exist_ok=True)
+            write_all(src / p, parts[k])
+            k += 1
+            size = (src / p).stat().st_size
+            lines.append(json.dumps({"kind": "file", "span_start_us": st, "path": p, "bytes": size}))
+        lines.append(json.dumps({"kind": "span", "start_us": st, "end_us": st + 90, "files": files[st]}))
+        lines.append(json.dumps({"kind": "pause", "t_us": st + 95, "reason": "battery"}))
+    lines.append("")  # a blank line is dropped
+    (src / "coverage.jsonl").write_text("\n".join(lines) + "\n" + '{"kind": "open", "start_us": 4')
+    # an old-style span with files only on its span line, like the first smoke recording
+    old = tmp_path / "old"
+    (old / "raw/x").mkdir(parents=True)
+    write_all(old / "raw/x/0.mmz", parts[5])
+    (old / "coverage.jsonl").write_text(
+        json.dumps({"kind": "span", "start_us": 5, "files": ["raw/x/0.mmz"]}) + "\n"
+    )
+
+    out = tmp_path / "o"
+    got = snapshot(src, out, [(0, 150), (250, 301)])
+    # span 1's lines (start 100), the pause at 295 (inside the second range) and span 3's lines
+    # (start 300); not span 2 (start 200) and not the pauses at 195 and 395
+    keep = [lines[i] for i in (0, 1, 2, 8, 9, 10, 11)]
+    assert [json.loads(x).get("t_us") for x in keep].count(295) == 1
+    assert (out / "coverage.jsonl").read_text() == "\n".join(keep) + "\n"
+    assert got == {
+        "spans": 2,
+        "lines": len(keep),
+        "files": 2,
+        "bytes": sum((src / p).stat().st_size for p in ("raw/a/1.mmz", "raw/b/4.mmz")),
+    }
+    assert sorted(str(p.relative_to(out)) for p in out.rglob("*.mmz")) == ["raw/a/1.mmz", "raw/b/4.mmz"]
+    assert (out / "raw/a/1.mmz").stat().st_ino == (src / "raw/a/1.mmz").stat().st_ino
+    back = list(read_records(out))
+    want = parts[0] + parts[3]
+    assert len(back) == len(want) and all(same(a, b) for a, b in zip(want, back, strict=True))
+    # a range that only touches the start of span 2 takes it whole, with both files
+    whole = snapshot(src, tmp_path / "w", [(200, 201)])
+    assert whole["spans"] == 1 and whole["files"] == 2 and len(list(read_records(tmp_path / "w"))) == 100
+    assert snapshot(old, tmp_path / "old-o", [(0, 10)])["files"] == 1
+    # a range ends before its until: a span that starts exactly there is not taken
+    edge = snapshot(src, tmp_path / "edge", [(100, 200)])
+    assert edge["spans"] == 1 and edge["files"] == 1
+    # the CLI prints what it took
+    assert main(["snapshot", str(src), "--out", str(tmp_path / "c"), "--range-us", "0", "150"]) == 0
+    assert (tmp_path / "c/coverage.jsonl").read_text().count("\n") == 3
+    # refusals
+    with pytest.raises(ValueError, match="not empty"):
+        snapshot(src, out, [(0, 150)])
+    with pytest.raises(ValueError, match="from < until"):
+        snapshot(src, tmp_path / "r1", [(150, 150)])
+    with pytest.raises(ValueError, match="from < until"):
+        snapshot(src, tmp_path / "r2", [])
+    with pytest.raises(ValueError, match="not a store"):
+        snapshot(tmp_path / "nothing", tmp_path / "r3", [(0, 1)])
+    (tmp_path / "repo/.git").mkdir(parents=True)
+    with pytest.raises(ValueError, match="inside a git repository"):
+        snapshot(src, tmp_path / "repo/o", [(0, 150)])
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    for text, msg in [
+        ('{"kind": "gap", "t_us": 1}', "unknown coverage line"),
+        ('{"kind": "file", "span_start_us": 1, "path": "raw/zz.mmz", "bytes": 3}', "not in the store"),
+        (
+            '{"kind": "file", "span_start_us": 1, "path": "../s/raw/a/1.mmz", "bytes": 3}',
+            "not a path under raw/",
+        ),
+        ('{"kind": "span", "start_us": 1, "files": ["/etc/hosts"]}', "not a path under raw/"),
+        ('{"kind": "file", "span_start_us": 1, "path": "other/x.mmz", "bytes": 3}', "not a path under raw/"),
+        ('{"kind": "span", "start_us": 1, "files": ["coverage.jsonl"]}', "not a path under raw/"),
+        ('{"kind": "file", "span_start_us": 1, "path": "raw/a/1.mmz", "bytes": 3}', "the log says 3"),
+    ]:
+        (bad / "raw/a").mkdir(parents=True, exist_ok=True)
+        if not (bad / "raw/a/1.mmz").exists():
+            write_all(bad / "raw/a/1.mmz", parts[0])
+        (bad / "coverage.jsonl").write_text(text + "\n")
+        with pytest.raises(ValueError, match=msg):
+            snapshot(bad, tmp_path / "bo", [(0, 10)])
+        assert not (tmp_path / "bo").exists()
