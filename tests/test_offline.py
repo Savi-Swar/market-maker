@@ -153,3 +153,71 @@ def test_cli_grades_a_pinned_bands_file_and_refuses_anything_else(
     assert run("--draft-bands", f"seq-btcusd={src}") == 0
     assert json.loads(out.read_text())["grade"]["bands"]["pinned"] is None
     capsys.readouterr()
+
+
+def feature_file(ts: list[int], seg: list[int], cfg: str = '{"sample_us": 200000}') -> dict[str, Any]:
+    import numpy as np
+
+    n = len(ts)
+    return {
+        "x": np.arange(n * 2, dtype=float).reshape(n, 2) + ts[0] if n else np.zeros((0, 2)),
+        "y": np.arange(n * 3, dtype=float).reshape(n, 3) - ts[0] if n else np.zeros((0, 3)),
+        "ts": np.array(ts, dtype=np.int64),
+        "seg": np.array(seg, dtype=np.int64),
+        "x_names": np.array(["a", "b"]),
+        "y_names": np.array(["h1", "h2", "h3"]),
+        "cfg": np.array(cfg),
+    }
+
+
+def test_select_rows_keeps_rows_in_its_ranges_and_joins_files_apart() -> None:
+    import numpy as np
+
+    from market_maker.offline import select_rows
+
+    a = feature_file([10, 20, 30, 40, 50], [0, 0, 1, 1, 1])
+    b = feature_file([100, 110, 120, 130], [0, 0, 0, 2])
+    out = select_rows([a, b], [(20, 40), (110, 131)])
+    assert out["ts"].tolist() == [20, 30, 110, 120, 130]
+    # each kept row keeps its own features and labels
+    assert np.array_equal(out["x"], np.concatenate([a["x"][1:3], b["x"][1:4]]))
+    assert np.array_equal(out["y"], np.concatenate([a["y"][1:3], b["y"][1:4]]))
+    # the second file's segments are moved past the first file's (max 1, so +2)
+    assert out["seg"].tolist() == [0, 1, 2, 2, 4]
+    assert all(np.array_equal(out[k], a[k]) for k in ("x_names", "y_names", "cfg"))
+    # offsets add up over files: a third file's segments come after the second's
+    c = feature_file([200, 210], [0, 1])
+    assert select_rows([a, b, c], [(0, 999)])["seg"].tolist() == [0, 0, 1, 1, 1, 2, 2, 2, 4, 5, 6]
+    # range ends are exclusive, starts inclusive; a single file keeps everything in range
+    assert select_rows([a], [(10, 50)])["ts"].tolist() == [10, 20, 30, 40]
+    assert select_rows([a], [(0, 10)])["ts"].tolist() == []
+    # refusals
+    for files, ranges, msg in [
+        ([], [(0, 1)], "no input"),
+        ([a], [], "from < until"),
+        ([a], [(5, 5)], "from < until"),
+        ([a, feature_file([60], [0], cfg='{"sample_us": 100000}')], [(0, 99)], "other features"),
+        ([b, a], [(0, 999)], "out of time order"),
+        ([a, a], [(0, 999)], "out of time order"),
+        ([feature_file([30, 20], [0, 0])], [(0, 99)], "out of time order"),
+        ([{k: v for k, v in a.items() if k != "seg"}], [(0, 99)], "has no"),
+    ]:
+        with pytest.raises(ValueError, match=msg):
+            select_rows(files, ranges)
+    x_other = dict(a, x_names=np.array(["a", "c"]))
+    with pytest.raises(ValueError, match="other features"):
+        select_rows([a, dict(x_other, ts=a["ts"] + 1000)], [(0, 9999)])
+
+
+def test_select_rows_cli_writes_the_kept_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import numpy as np
+
+    a, b = tmp_path / "a.npz", tmp_path / "b.npz"
+    np.savez_compressed(a, **feature_file([10, 20, 30], [0, 0, 0]))
+    np.savez_compressed(b, **feature_file([100, 110], [0, 0]))
+    out = tmp_path / "o.npz"
+    argv = ["select-rows", str(out), str(a), str(b), "--keep-us", "20", "31", "--keep-us", "100", "101"]
+    assert main(argv) == 0
+    d = np.load(out)
+    assert d["ts"].tolist() == [20, 30, 100] and d["seg"].tolist() == [0, 0, 1]
+    assert json.loads(capsys.readouterr().out)["rows"] == 3

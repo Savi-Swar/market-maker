@@ -151,3 +151,48 @@ claim, model file or scoring step changes.
    If the Mac is on battery at `T`, the recorder is paused and the next span starts after `T`
    anyway. If the restart fails, nothing else changes: the held-out data are whatever spans
    start in `[T, E)`, and the result says so.
+
+## Addendum 2 (29 December 2026, 18:52 UTC, before the tag)
+
+Control's ruling after the verifier's first read: the held-out data are counted by each
+event's own time, not by the start of its span, so the result does not depend on a span
+starting at `T`; and the prediction freezes a minimum amount of held-out data. This replaces
+"Held-out data" under Data, steps 2 to 5 of "Scored once", and the two sentences of the first
+addendum's point 2 that begin "The held-out data are still exactly" and "If the restart
+fails". Bands, claims and model files do not change.
+
+1. **Held-out data**: every feature row whose sample time is in `[T, E)`, from any span. A span
+   that runs across `T` is split at `T`: its rows before `T` are used by neither window (the
+   last 10 s of them only fill the sequence model's window for the first test rows; `eval-seq`
+   trains on no row less than its 130 s gap before the split), its rows from `T` on are
+   held-out. Rows from the development cut to `T - 10 s` are dropped before scoring, so the
+   ridge `eval-seq` fits is fitted on development rows only.
+2. **The restart** in the first addendum's point 2 stays, as a backup only: it changes which
+   span a row belongs to, not which rows are held-out. The result reports when it fired and
+   when the recorder started again, from its log (`~/Projects/.mm-forward/restart-at-T.log`).
+3. **Minimum (void rule)**: phase 2 is void, with no verdict on any claim, if either pair has
+   fewer than 432,000 held-out test windows (24 hours of 200 ms samples), or no `eval-seq`
+   output. This is graded mechanically by `prereg/phase2-1-void.json` (claims `V-btcusd`,
+   `V-ethusd`, `test_windows` at least 432,000); a fail or `no_data` on either makes the
+   result void. A test window is a held-out row with a whole 10 s window and its labels, so
+   the recorded hours in `[T, E)` are at least the windows times 0.2 s.
+4. **Scored once** (replaces steps 2 to 5; step 1, the model checksums, stays), at the tagged
+   commit, on or after 29 January 2027 03:00 UTC once the recorder has stopped:
+   1. `market-maker snapshot ~/Projects/.mm-data --out D --range-us 0 1798566282339575` (the
+      development spans) and `market-maker snapshot ~/Projects/.mm-data --out H --range-us
+      S_T 1801180800000000`, where `S_T` is the `start_us` of the last span that started
+      before `T` in the store's coverage log (the span open at `T`, if one was; it started
+      at or after the development cut, so `H` holds no development row).
+   2. `market-maker coverage --dir D`, `market-maker coverage --dir H`, then for each pair `p`
+      in `btcusd`, `ethusd`, one pair at a time: `market-maker features D --out-dir FD --pairs
+      p` and `market-maker features H --out-dir FH --pairs p`. If memory needs it, `H` may be
+      made as several snapshots by span start, each turned into features and passed to the
+      next step in time order: each span is its own segment, so the rows are the same.
+   3. `market-maker select-rows G/p.npz FD/p.npz FH/p.npz --keep-us 0 1798566282339575
+      --keep-us 1798675190000000 1801180800000000`
+   4. `market-maker eval-seq G/p.npz --model models/phase2/seq-p.json --split-unix 1798675200
+      > seq-p.json` (gap, block and bootstrap at their defaults).
+   5. `market-maker grade-offline --bands prereg/phase2-1-void.json seq-btcusd=seq-btcusd.json
+      seq-ethusd=seq-ethusd.json`, then the same with `--bands prereg/phase2-1-bands.json`.
+   The two grades, both `eval-seq` outputs, both coverage reports, the held-out hours and the
+   restart log are published together.

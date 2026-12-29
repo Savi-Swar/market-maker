@@ -342,6 +342,21 @@ def cmd_grade_offline(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_select_rows(args: argparse.Namespace) -> int:
+    """Keep the rows of feature files whose time is in the given ranges (output stays local)."""
+    import numpy as np
+
+    from market_maker.offline import select_rows
+
+    files = [dict(np.load(p)) for p in args.inputs]
+    out = select_rows(files, [(int(a), int(b)) for a, b in args.keep_us])
+    np.savez_compressed(args.out, **out)
+    print(
+        json.dumps({"out": args.out, "keep_us": args.keep_us, "inputs": args.inputs, "rows": len(out["ts"])})
+    )
+    return 0
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
     """Hard-link the spans of a store that started in the given ranges into a new store."""
     from market_maker.store import snapshot
@@ -468,6 +483,19 @@ def main(argv: list[str] | None = None) -> int:
         help="span start in [FROM, UNTIL), unix microseconds; repeat for several",
     )
     sn.set_defaults(fn=cmd_snapshot)
+    sr = sub.add_parser("select-rows", help="phase 2: keep feature rows whose time is in the ranges")
+    sr.add_argument("out", help=".npz to write (market data: keep it local)")
+    sr.add_argument("inputs", nargs="+", help=".npz files from `features`, in time order")
+    sr.add_argument(
+        "--keep-us",
+        nargs=2,
+        type=int,
+        action="append",
+        required=True,
+        metavar=("FROM", "UNTIL"),
+        help="row time in [FROM, UNTIL), unix microseconds; repeat for several",
+    )
+    sr.set_defaults(fn=cmd_select_rows)
     go = sub.add_parser("grade-offline", help="phase 2: grade eval-seq/baseline outputs against bands")
     go.add_argument("outputs", nargs="+", help="NAME=FILE, the names the bands file's claims use")
     go.add_argument("--bands", required=True)

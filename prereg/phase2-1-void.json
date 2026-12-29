@@ -1,0 +1,19 @@
+{
+ "version": "phase2-1-void",
+ "claims": [
+  {
+   "id": "V-btcusd",
+   "note": "void rule: at least 24 h of held-out test windows (432,000 at 200 ms)",
+   "source": "seq-btcusd",
+   "path": "test_windows",
+   "lo": 432000
+  },
+  {
+   "id": "V-ethusd",
+   "note": "void rule: at least 24 h of held-out test windows (432,000 at 200 ms)",
+   "source": "seq-ethusd",
+   "path": "test_windows",
+   "lo": 432000
+  }
+ ]
+}

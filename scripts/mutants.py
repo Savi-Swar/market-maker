@@ -2365,6 +2365,57 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         '"version": bands.get("version"), "pinned": pinned}\n    out = {"inputs"',
         '"version": bands.get("version"), "pinned": None}\n    out = {"inputs"',
     ),
+    ("select-rows: range end inclusive", OF, "keep |= (ts >= a) & (ts < b)", "keep |= (ts >= a) & (ts <= b)"),
+    ("select-rows: range start exclusive", OF, "keep |= (ts >= a) & (ts < b)", "keep |= (ts > a) & (ts < b)"),
+    (
+        "select-rows: only the first range",
+        OF,
+        "        for a, b in ranges:\n            keep |=",
+        "        for a, b in ranges[:1]:\n            keep |=",
+    ),
+    (
+        "select-rows: segments not moved",
+        OF,
+        'parts[k].append(v + offset if k == "seg" else v)',
+        "parts[k].append(v)",
+    ),
+    (
+        "select-rows: offsets do not add up",
+        OF,
+        "offset += int(seg.max()) + 1 if len(seg) else 0",
+        "offset = int(seg.max()) + 1 if len(seg) else 0",
+    ),
+    (
+        "select-rows: other features accepted",
+        OF,
+        "if any(not np.array_equal(f[k], files[0][k]) for k in META_KEYS):",
+        "if False:",
+    ),
+    (
+        "select-rows: repeated time accepted",
+        OF,
+        'if np.any(np.diff(out["ts"]) <= 0):',
+        'if np.any(np.diff(out["ts"]) < 0):',
+    ),
+    ("select-rows: order not checked", OF, 'if np.any(np.diff(out["ts"]) <= 0):', "if False:"),
+    (
+        "select-rows: missing array accepted",
+        OF,
+        '        if missing:\n            raise ValueError(f"select-rows',
+        '        if False:\n            raise ValueError(f"select-rows',
+    ),
+    (
+        "select-rows: empty range accepted",
+        OF,
+        'if not ranges or any(a >= b for a, b in ranges):\n        raise ValueError(f"select-rows',
+        'if not ranges:\n        raise ValueError(f"select-rows',
+    ),
+    (
+        "cli: select-rows uses the first range only",
+        CL,
+        "[(int(a), int(b)) for a, b in args.keep_us]",
+        "[(int(a), int(b)) for a, b in args.keep_us[:1]]",
+    ),
 ]
 
 

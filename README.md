@@ -139,8 +139,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 495 rules in a copy of
-  HEAD; the test suite fails for all 495. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 506 rules in a copy of
+  HEAD; the test suite fails for all 506. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -170,12 +170,14 @@ work; it applies the same question to a live crypto venue whose public feed is o
   every field of the evaluation table and the ridge it is compared with, the checks that a
   model is scored a gap after its training and on its own features, the online window's
   contiguity and age checks, the recorded validation skill, the stated defaults, and each
-  argument of the two commands. 35 are the phase 2 prediction's own tools: the store snapshot
+  argument of the two commands. 46 are the phase 2 prediction's own tools: the store snapshot
   that names its development and held-out data (whole spans by their start, each range's
   bounds, pauses by their time, a torn last line, unknown lines, file sizes, paths outside
-  `raw/`, a target that is not empty or is inside git) and the offline grader (inclusive
+  `raw/`, a target that is not empty or is inside git), the row selection that splits held-out
+  rows by their own time (each range's bounds, every range used, segments kept apart across
+  files, files made with other features, rows out of time order) and the offline grader (inclusive
   bounds, a missing source, path, null or non-finite value, every way its bands file can be
-  malformed, and the pin check and named inputs of `grade-offline`). 120 of the 495 came from the verifier's own hand mutants (50
+  malformed, and the pin check and named inputs of `grade-offline`). 120 of the 506 came from the verifier's own hand mutants (50
   on the phase 2 and recorder rules, 27 of which had survived my tests; 58 on the sequence
   model, taken from a list of 62 of which 33 had survived; 12 on the scorer's comparison
   with L3 truth, taken from a list of 13 of which 3 had survived, one of them equivalent).

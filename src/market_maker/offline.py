@@ -89,3 +89,46 @@ def grade_offline(sources: dict[str, Any], bands: dict[str, Any]) -> dict[str, A
         "no_data": sum(r["result"] == "no_data" for r in results),
         "total": len(results),
     }
+
+
+ROW_KEYS = ("x", "y", "ts", "seg")
+META_KEYS = ("x_names", "y_names", "cfg")
+
+
+def select_rows(files: list[Any], ranges: list[tuple[int, int]]) -> dict[str, Any]:
+    """The rows of one or more feature files (``features`` output, in time order) whose sample
+    time is in one of ``ranges`` (``[from_us, until_us)``), joined in the order given.
+
+    This is how a frozen split keeps exactly its rows: each row keeps its features, labels and
+    time; a later file's segment numbers are moved past the earlier ones', so no window can
+    join two files. Files made with other features or another config, rows out of time order
+    (within or across files), a missing array and an empty range are refused."""
+    import numpy as np
+
+    if not files:
+        raise ValueError("select-rows: no input")
+    if not ranges or any(a >= b for a, b in ranges):
+        raise ValueError(f"select-rows: each range needs from < until: {ranges}")
+    for i, f in enumerate(files):
+        missing = [k for k in ROW_KEYS + META_KEYS if k not in f]
+        if missing:
+            raise ValueError(f"select-rows: input {i} has no {missing}")
+        if any(not np.array_equal(f[k], files[0][k]) for k in META_KEYS):
+            raise ValueError(f"select-rows: input {i} was made with other features or another config")
+    parts: dict[str, list[Any]] = {k: [] for k in ROW_KEYS}
+    offset = 0
+    for f in files:
+        ts = np.asarray(f["ts"])
+        keep = np.zeros(len(ts), dtype=bool)
+        for a, b in ranges:
+            keep |= (ts >= a) & (ts < b)
+        for k in ROW_KEYS:
+            v = np.asarray(f[k])[keep]
+            parts[k].append(v + offset if k == "seg" else v)
+        seg = np.asarray(f["seg"])
+        offset += int(seg.max()) + 1 if len(seg) else 0
+    out = {k: np.concatenate(parts[k]) for k in ROW_KEYS}
+    if np.any(np.diff(out["ts"]) <= 0):
+        raise ValueError("select-rows: rows out of time order")
+    out.update({k: files[0][k] for k in META_KEYS})
+    return out
