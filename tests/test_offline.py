@@ -222,3 +222,24 @@ def test_select_rows_cli_writes_the_kept_rows(tmp_path: Path, capsys: pytest.Cap
     d = np.load(out)
     assert d["ts"].tolist() == [20, 30, 100] and d["seg"].tolist() == [0, 0, 1]
     assert json.loads(capsys.readouterr().out)["rows"] == 3
+
+
+def test_the_frozen_void_rule_passes_at_24_hours_and_fails_just_under() -> None:
+    """prereg/phase2-1-void.json (addendum 2, point 3): phase 2 is void unless each pair has at
+    least 432,000 held-out test windows (24 h at 200 ms); a missing output is void too."""
+    bands = json.loads((Path(__file__).parent.parent / "prereg/phase2-1-void.json").read_text())
+    assert {c["id"]: (c["source"], c["path"], c.get("lo"), c.get("hi")) for c in bands["claims"]} == {
+        "V-btcusd": ("seq-btcusd", "test_windows", 432000, None),
+        "V-ethusd": ("seq-ethusd", "test_windows", 432000, None),
+    }
+
+    def results(btc: int | None, eth: int | None) -> list[str]:
+        src = {
+            f"seq-{p}": {"test_windows": n} for p, n in (("btcusd", btc), ("ethusd", eth)) if n is not None
+        }
+        return [r["result"] for r in grade_offline(src, bands)["claims"]]
+
+    assert results(432000, 432000) == ["pass", "pass"]
+    assert results(431999, 432000) == ["fail", "pass"]
+    assert results(432000, 431999) == ["pass", "fail"]
+    assert results(10**7, None) == ["pass", "no_data"]
