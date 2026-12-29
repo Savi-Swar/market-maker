@@ -601,6 +601,9 @@ def test_a_snapshot_takes_whole_spans_that_started_in_its_ranges(tmp_path: Path)
     whole = snapshot(src, tmp_path / "w", [(200, 201)])
     assert whole["spans"] == 1 and whole["files"] == 2 and len(list(read_records(tmp_path / "w"))) == 100
     assert snapshot(old, tmp_path / "old-o", [(0, 10)])["files"] == 1
+    # a range ends before its until: a span that starts exactly there is not taken
+    edge = snapshot(src, tmp_path / "edge", [(100, 200)])
+    assert edge["spans"] == 1 and edge["files"] == 1
     # the CLI prints what it took
     assert main(["snapshot", str(src), "--out", str(tmp_path / "c"), "--range-us", "0", "150"]) == 0
     assert (tmp_path / "c/coverage.jsonl").read_text().count("\n") == 3
