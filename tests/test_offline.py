@@ -199,6 +199,7 @@ def test_select_rows_keeps_rows_in_its_ranges_and_joins_files_apart() -> None:
         ([a, feature_file([60], [0], cfg='{"sample_us": 100000}')], [(0, 99)], "other features"),
         ([b, a], [(0, 999)], "out of time order"),
         ([a, a], [(0, 999)], "out of time order"),
+        ([a, feature_file([50, 60], [0, 0])], [(0, 999)], "out of time order"),  # 50 twice
         ([feature_file([30, 20], [0, 0])], [(0, 99)], "out of time order"),
         ([{k: v for k, v in a.items() if k != "seg"}], [(0, 99)], "has no"),
     ]:
