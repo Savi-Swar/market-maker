@@ -1372,8 +1372,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "pin: the output does not name the pin",
         CL,
-        '"version": bands.get("version"), "pinned": pinned}',
-        '"version": bands.get("version"), "pinned": None}',
+        'g = grade(out, bands)\n        g["bands"] = {**file_identity(args.bands), "version": bands.get("version"), "pinned": pinned}',
+        'g = grade(out, bands)\n        g["bands"] = {**file_identity(args.bands), "version": bands.get("version"), "pinned": None}',
     ),
     (
         "bands: no claims is refused",
@@ -1503,8 +1503,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "cli: the graded output names its bands file",
         CL,
-        'g["bands"] = {**file_identity(args.bands), "version": bands.get("version"), "pinned": pinned}',
-        'g["bands"] = {"version": bands.get("version"), "pinned": pinned}',
+        'g = grade(out, bands)\n        g["bands"] = {**file_identity(args.bands), "version": bands.get("version"), "pinned": pinned}',
+        'g = grade(out, bands)\n        g["bands"] = {"version": bands.get("version"), "pinned": pinned}',
     ),
     (
         "cli: coverage is session hours over the window",
