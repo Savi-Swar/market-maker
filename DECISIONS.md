@@ -28,7 +28,7 @@ sign-offs to Savi.
 - **Why:** of the free, no-account feeds found, Bitstamp's is the only one where every print names
   both orders, which is what an exact queue position needs. Measured on 2026-12-24: about 230
   order adds a second on BTC/USD, and the rebuilt book equalled 10 of 10 REST snapshots.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-2 Data terms: publish aggregates only (M)
 
@@ -48,7 +48,7 @@ sign-offs to Savi.
   with the lid open, at most 15 GB, and only while at least 20 GiB of disk stays free. It is
   never uploaded, committed, put in an artifact or printed in a public log. If Bitstamp's
   terms turn out to forbid even private recording, the store is deleted and phase 2 stops.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-3 Host for the forward test: this repo's scheduled workflow (M)
 
@@ -62,7 +62,7 @@ sign-offs to Savi.
 - **Why:** independent of the laptop, free for public repos, one runner slot out of the
   account's 20, and no new accounts. Gaps between sessions (scheduler delay) are measured and
   reported as coverage.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ---
 
@@ -75,7 +75,7 @@ sign-offs to Savi.
   BTC's one cent, so spread capture is not negligible).
 - **Why:** the two most liquid Bitstamp USD pairs, one-tick spreads most of the time, so queue
   position is what decides fills, which is the fill-model question.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-5 Lot size and inventory cap (S)
 
@@ -83,19 +83,19 @@ sign-offs to Savi.
 - **Alternatives:** 0.0002 BTC (the venue's stated minimum); a notional-based lot.
 - **Why:** above the 10 USD minimum, small next to typical top-of-book size, so the no-impact
   assumption is reasonable.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-6 Fair value (S)
 
 - **Proposed:** the mid, (best bid + best ask) / 2, for quoting and for markouts.
 - **Alternatives:** microprice (size-weighted mid); a short-horizon trade-flow-adjusted mid.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-7 Control strategy 1: naive touch-joining (S)
 
 - **Proposed:** quote the best bid and best ask with one lot, no skew; requote when the top of
   book moves (at most once per 100 ms per side) and once a second otherwise.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-8 Control strategy 2: Avellaneda-Stoikov (S)
 
@@ -106,7 +106,7 @@ sign-offs to Savi.
   wanted price differs by more than 0.25 bp; never cross the book.
 - **Why:** gamma gives about 1 bp of skew per lot at typical BTC volatility; k puts the quotes
   about 1 bp from the mid, so this control sits behind the touch where naive sits at it.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-9 When to pull quotes (S)
 
@@ -114,14 +114,14 @@ sign-offs to Savi.
   order is withdrawn at once (its queue position is unknown) and the strategy requotes after
   the next snapshot sync. No other pulling rules in the controls.
 - **Alternatives:** pull on large prints, on volatility spikes, or ahead of scheduled news.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-10 Savi's strategy (S, open)
 
 - To decide after 2027-01-09: fair value, spread, inventory skew, quote-pulling rules,
   instrument. It runs as a new agent beside the controls, under every fill model, with its own
   prediction file frozen before its forward test.
-- Savi: ______
+- Savi: ______ (open: no default to sign; Savi's own strategy, after 2027-01-09)
 
 ---
 
@@ -134,14 +134,14 @@ sign-offs to Savi.
   L3 sensitivity agents run at 10 ms and 500 ms.
 - **Why:** a cloud machine far from the venue; Bitstamp's feed arrived 100 to 200 ms after its
   exchange timestamps on the local smoke run (clock offset included).
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-12 Attribution horizon and markouts (M)
 
 - **Default:** markouts at 1 s, 10 s and 60 s against the mid; the exact three-way split uses
   60 s (adverse selection = the 60 s markout; inventory = what holding the position earned
   after that). A markout running past the session end is marked at the end mid and counted.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-13 Crossing orders that rest in the real book (M)
 
@@ -169,7 +169,7 @@ sign-offs to Savi.
   which is off the tick grid; a deleted order's price is never used, so it is rounded and
   counted (`off_grid_delete_prices`). 36 such orders in 2.1 hours on the two pairs; one had
   an off-grid delete price, and that one message ended both pilot sessions of 2026-12-24.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-14 Fill models compared (M)
 
@@ -204,7 +204,7 @@ sign-offs to Savi.
   difference as its own line.
 - **Alternative:** arrival order (`reorder_ms: 0`), which is what a naive consumer of the two
   channels gets; the gap it adds can be reported as a separate line.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-15 Fees (M)
 
@@ -212,13 +212,13 @@ sign-offs to Savi.
   tier (under 10,000 USD of 30-day volume) and 0 bps at the top tier (over 1 bn USD), both
   reported, plus the pre-fee P&L. Read 2026-12-24 through excerpts of
   bitstamp.net/fee-schedule/; to confirm on the page itself.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-16 Sessions (M)
 
 - **Default:** each session starts flat, runs 330 minutes, and marks any inventory left at
   the end at the mid (no simulated flattening cost). Inventory does not carry across sessions.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ---
 
@@ -231,7 +231,7 @@ sign-offs to Savi.
   200 ms of exchange time (`features.py`), each using only events before it.
 - **Alternatives:** microprice change; classify up/flat/down with a dead band; sample on a
   clock (every 100 ms) instead of on events.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-18 Features (S)
 
@@ -240,7 +240,7 @@ sign-offs to Savi.
   volatility, time since the last best-price change. All computed causally from the L3 events.
 - **Alternatives:** raw top-10 book snapshots as model input (DeepLOB style), with no hand
   features.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-19 Models (S)
 
@@ -260,7 +260,7 @@ sign-offs to Savi.
   to a session.
 - **Alternatives:** raw top-10 levels as input; a small transformer in place of the GRU; a
   longer window; Huber loss for the heavy-tailed labels; classification with a dead band.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-20 Data split and leakage rules (M)
 
@@ -299,7 +299,7 @@ sign-offs to Savi.
   when the store is read as a directory (`replay`, `features`): a store read takes only the
   files the coverage log has as closed, in the order written. Naming that file directly still
   reads it up to its last whole block.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
 
 ### D-21 Economic test (S)
 
@@ -330,4 +330,4 @@ sign-offs to Savi.
 - **Alternatives:** the 1 s or 60 s horizon; the sequence model's forecast in place of the
   ridge one (D-19); skew the spread instead of the centre; pull the quote on the side the
   forecast is against.
-- Savi: ______
+- Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
