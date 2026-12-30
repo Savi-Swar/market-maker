@@ -62,6 +62,10 @@ class Agent:
     # order only if it rests, as a level feed would show it (``l3:queue-only`` keeps exact
     # queue position and gives up the rest).
     order_info: bool = True
+    # Queue filter (phase 2 variant, D-22): place an order at a price only if the size resting
+    # there when the agent decides (the queue the order would join) is at most this, in book
+    # units. An order already resting is kept: what joins later is behind it. None: no filter.
+    max_ahead: int | None = None
     orders: list[PaperOrder] = field(default_factory=list)
     live: dict[Side, PaperOrder | None] = field(default_factory=lambda: {Side.BID: None, Side.ASK: None})
     last_action: dict[Side, int] = field(default_factory=lambda: {Side.BID: 0, Side.ASK: 0})
@@ -121,6 +125,9 @@ class PairEngine:
         self.book = Book()
         self.view = L2View(self.book)
         self.agents = agents
+        # Agents place no order before this exchange time (a replay that scores a window:
+        # the book and the estimators run from the start of the recording, trading does not).
+        self.quote_from = 0
         self.ts = 0
         self.synced = False
         self.mid2_ts: int | None = None  # mid in force at the start of the current timestamp
@@ -350,6 +357,8 @@ class PairEngine:
             self._requote(a, ts)
 
     def _requote(self, a: Agent, ts: int) -> None:
+        if ts < self.quote_from:
+            return
         want = a.strategy.quotes(ts, self.book, a.ledger.inv)
         if want is None:  # the strategy leaves its orders as they are
             return
@@ -368,8 +377,11 @@ class PairEngine:
                 continue
             if cur is not None:
                 a.cancel(ts, side)
-            a.submit(ts, side, q)
             a.last_action[side] = ts
+            if a.max_ahead is not None and self.book.level_qty(side, q.px) > a.max_ahead:
+                a.stats["queue_too_long"] += 1  # the old order is gone, no new one joins
+                continue
+            a.submit(ts, side, q)
 
     # ---------------------------------------------------------------------------------------
     def report(self, final: bool = False) -> dict[str, Any]:

@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import hashlib
 import json
 import os
 import sys
 from pathlib import Path
 
-from market_maker.config import Config
+from market_maker.config import Config, variants_config
 from market_maker.recorder import RecordWriter, now_us, read_records
 from market_maker.score import coverage, file_identity, grade, load_report, read_pinned, score, select
 from market_maker.session import Session
@@ -63,12 +64,58 @@ def cmd_live(args: argparse.Namespace) -> int:
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
-    cfg = Config(pairs=tuple(args.pairs), round_s=args.round_s)
-    sess = Session(cfg, args.out, meta={"mode": "replay", "source": Path(args.path).name})
+    """``--variants``: the phase 2 variants' agents only (``variants_config``). ``--from-us``:
+    no agent places an order before that exchange time (the book and the estimators run from
+    the start of the recording). ``--until-us``: stop at the first record that arrived at or
+    after it. Both are written to the header."""
+    meta: dict[str, object] = {"mode": "replay", "source": Path(args.path).name}
+    if args.variants:
+        try:
+            models = dict(kv.split("=", 1) for kv in args.linear_model)
+            cfg = variants_config(tuple(args.pairs), args.round_s, models)
+        except ValueError as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 2
+        meta["linear_models_sha256"] = {
+            p: hashlib.sha256(Path(f).read_bytes()).hexdigest() for p, f in sorted(cfg.linear_models.items())
+        }
+    else:
+        cfg = Config(pairs=tuple(args.pairs), round_s=args.round_s)
+    if args.from_us is not None:
+        meta["from_us"] = args.from_us
+    if args.until_us is not None:
+        meta["until_us"] = args.until_us
+    sess = Session(cfg, args.out, meta=meta)
+    for eng in sess.engines.values():
+        eng.quote_from = args.from_us or 0
     for rec in read_records(args.path):
+        if args.until_us is not None and int(rec["r"]) >= args.until_us:
+            break
         sess.feed_record(rec)
     final = sess.close()
     print(_summary(final))
+    return 0
+
+
+def cmd_score_variants(args: argparse.Namespace) -> int:
+    """Phase 2 variants: block bootstrap and Holm over replay files (aggregates only)."""
+    from market_maker.variants import BLOCK_ROUNDS, score_variants
+
+    try:
+        out = score_variants(
+            args.paths,
+            reps=args.reps,
+            block_rounds=BLOCK_ROUNDS,
+            part_of=tuple(args.part) if args.part else None,
+        )
+    except ValueError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
+    text = json.dumps(out, indent=1, sort_keys=True)
+    if args.out:
+        Path(args.out).write_text(text + "\n")
+    else:
+        print(text)
     return 0
 
 
@@ -382,7 +429,18 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--out", default=None)
     rep.add_argument("--pairs", nargs="+", default=list(Config().pairs))
     rep.add_argument("--round-s", type=int, default=Config().round_s)
+    rep.add_argument("--variants", action="store_true", help="phase 2 variants: as/l3 and its variants only")
+    rep.add_argument("--linear-model", action="append", default=[], metavar="PAIR=FILE")
+    rep.add_argument("--from-us", type=int, default=None, help="no orders before this exchange time")
+    rep.add_argument("--until-us", type=int, default=None, help="stop at the first record at or after it")
     rep.set_defaults(fn=cmd_replay)
+
+    sv = sub.add_parser("score-variants", help="phase 2 variants: block bootstrap + Holm over replay files")
+    sv.add_argument("paths", nargs="+")
+    sv.add_argument("--reps", type=int, default=10_000)
+    sv.add_argument("--part", type=int, nargs=2, default=None, metavar=("K", "N"), help="K-th of N parts")
+    sv.add_argument("--out", default=None)
+    sv.set_defaults(fn=cmd_score_variants)
     sc = sub.add_parser("score", help="pool session aggregate files into metrics with bootstrap CIs")
     sc.add_argument("paths", nargs="+")
     sc.add_argument("--commit", default=None, help="only sessions run at this commit")

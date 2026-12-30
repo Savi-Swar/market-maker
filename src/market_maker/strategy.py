@@ -131,11 +131,18 @@ class AvellanedaStoikov(Strategy):
         requote_bps: float = 0.25,
         vol: EwmaVol | None = None,
         fair: FairValue | None = None,
+        skew_mult: float = 1.0,
+        max_sigma_bps: float | None = None,
     ) -> None:
         super().__init__(lot, max_lots, tick)
         self.gamma, self.k, self.tau_s, self.requote_bps = gamma, k, tau_s, requote_bps
         self.vol = vol or EwmaVol()
         self.fair = fair  # None: the mid (the paper's choice)
+        # Phase 2 variants (D-22). skew_mult scales the inventory term of the reservation
+        # price only (the spread keeps gamma); above max_sigma_bps (EWMA volatility, bps per
+        # sqrt second) the strategy quotes only the side that reduces its inventory.
+        self.skew_mult = skew_mult
+        self.max_sigma_bps = max_sigma_bps
 
     def observe(self, ts: int, book: Book) -> None:
         self.vol.update(ts, book.mid2())
@@ -143,7 +150,7 @@ class AvellanedaStoikov(Strategy):
     def offsets_bps(self, q_lots: float) -> tuple[float, float]:
         """(reservation offset from mid, half spread), both in bps."""
         s2t = self.vol.var * self.tau_s
-        r_off = -q_lots * self.gamma * s2t
+        r_off = -q_lots * self.gamma * s2t * self.skew_mult
         half = (self.gamma * s2t + (2 / self.gamma) * math.log(1 + self.gamma / self.k)) / 2
         return r_off, half
 
@@ -163,7 +170,14 @@ class AvellanedaStoikov(Strategy):
         bid = min(bid, a - self.tick)  # post-only: never cross
         ask = max(ask, b + self.tick)
         self.requote_ticks = max(0, int(self.requote_bps * bps / self.tick))
-        return self._caps(inv, Quotes(Quote(bid, self.lot), Quote(ask, self.lot)))
+        q = self._caps(inv, Quotes(Quote(bid, self.lot), Quote(ask, self.lot)))
+        if self.max_sigma_bps is not None and self.vol.sigma_bps > self.max_sigma_bps:
+            # too volatile: only the side that brings the inventory back toward zero
+            if inv >= 0:
+                q.bid = None
+            if inv <= 0:
+                q.ask = None
+        return q
 
 
 STRATEGIES: dict[str, type[Strategy]] = {s.name: s for s in (NaiveTouch, AvellanedaStoikov)}

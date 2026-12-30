@@ -1,0 +1,333 @@
+"""Phase 2 variants scorer (``prereg/phase2-variants.md``).
+
+Input: replay session files (``market-maker replay --variants``), one per recorded span. Each
+holds the base agents ``as/l3`` and ``naive/l3`` and the variants (``FAMILY``) on the same events.
+
+Unit: a block of ``BLOCK_ROUNDS`` rounds (one hour at the 600 s round). Rounds are cumulative,
+so a block's sums are the difference of two round lines; the final line closes the last block
+(a tail shorter than a round after a whole block joins that block). Blocks, not sessions,
+are resampled because the recorder may write one span for the whole window.
+
+Per pair and variant, against its base over the blocks that have both: the differences of
+``score.DELTA_KEYS`` (bps of each agent's own notional, ratio of filled notional) and of
+pre-fee P&L per hour; a percentile 95% interval and a two-sided p-value of the pre-fee P&L
+difference in bps (``PRIMARY``) from a block bootstrap with a fixed seed; and Holm's
+step-down adjustment of those p-values over the whole family (every variant on every pair,
+whether or not it has a p-value).
+
+The output is aggregates only and is graded with ``grade-offline`` (claims by path).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from market_maker.score import _TWIN_SUMS, DELTA_KEYS, _bps, _delta_stats, _interval, _twin_sums, base_agent
+
+VERSION = "phase2-variants-1"
+# variant -> its agent; the base is the same strategy and fill model with nothing changed
+FAMILY = {
+    "wide": "as:wide/l3",
+    "skew": "as:skew/l3",
+    "inv2": "as:inv2/l3",
+    "calm": "as:calm/l3",
+    "linear": "as:linear/l3",
+    "front": "naive:front/l3",
+}
+PAIRS = ("btcusd", "ethusd")
+PRIMARY = "pnl_prefee_bps_delta"
+PER_HOUR = "pnl_usd_per_hour_delta"
+ALPHA = 0.05
+BLOCK_ROUNDS = 6
+REPS = 10_000
+SEED = 20261230
+_ZERO = (0.0,) * _TWIN_SUMS
+_CHUNK = 250  # bootstrap replicates summed at a time
+
+
+def base_of(variant: str) -> str:
+    base = base_agent(FAMILY[variant])
+    assert base is not None
+    return base
+
+
+@dataclass(slots=True)
+class Block:
+    file: str
+    end_us: int
+    hours: float
+    sums: dict[str, dict[str, tuple[float, ...]]]  # pair -> agent -> the block's twin sums
+
+
+def _cumulative(
+    line: dict[str, Any], prev: dict[str, dict[str, tuple[float, ...]]]
+) -> dict[str, dict[str, tuple[float, ...]]]:
+    """Each agent's sums so far at a round line. An agent with no ledger numbers on the line
+    (no mid yet) keeps what it had."""
+    out: dict[str, dict[str, tuple[float, ...]]] = {}
+    for pair, rep in line.get("pairs", {}).items():
+        was = prev.get(pair, {})
+        out[pair] = {
+            name: _twin_sums(a) if "notional_usd" in a else was.get(name, _ZERO)
+            for name, a in rep.get("agents", {}).items()
+        }
+    return out
+
+
+def session_blocks(path: str | Path, block_rounds: int = BLOCK_ROUNDS) -> tuple[dict[str, Any], list[Block]]:
+    """One replay file as (what it is, its blocks). Refuses a file that is not one whole
+    session: no header, two headers, a torn line, no final line or an end reason other than
+    ``end``. A replay can be run again; a part of one must not be scored as the whole."""
+    if block_rounds < 1:
+        raise ValueError("block_rounds must be at least 1")
+    raw = Path(path).read_bytes()
+    header: dict[str, Any] | None = None
+    lines: list[dict[str, Any]] = []
+    final: dict[str, Any] | None = None
+    end_reason = None
+    for text in raw.decode("utf-8").split("\n"):
+        if not text.strip():
+            continue
+        obj = json.loads(text)  # a torn line raises
+        kind = obj.get("kind")
+        if kind == "header":
+            if header is not None:
+                raise ValueError(f"{path}: two sessions in one file")
+            header = obj
+        elif kind == "round":
+            lines.append(obj)
+        elif kind == "final":
+            final = obj
+        elif kind == "end":
+            end_reason = obj.get("reason")
+    if header is None or final is None or end_reason != "end":
+        raise ValueError(f"{path}: not a whole session (header, final line and end reason 'end')")
+    first = lines[0] if lines else final
+    first_us = int(first["r"]) - round(float(first["feed"]["wall_s"]) * 1e6)
+    from_us = header.get("from_us")
+    start = max(first_us, int(from_us)) if from_us is not None else first_us
+    # block ends: every block_rounds-th round line, then the final line
+    ends = lines[block_rounds - 1 :: block_rounds]
+    if ends and len(lines) % block_rounds == 0:
+        ends[-1] = final
+    else:
+        ends.append(final)
+    blocks: list[Block] = []
+    prev: dict[str, dict[str, tuple[float, ...]]] = {}
+    prev_us = start
+    for line in ends:
+        cum = _cumulative(line, prev)
+        r = int(line["r"])
+        if r <= start:
+            # before the scored window: no agent may have traded yet
+            if any(v != _ZERO for agents in cum.values() for v in agents.values()):
+                raise ValueError(f"{path}: an agent traded before from_us")
+            continue
+        sums = {
+            pair: {
+                name: tuple(c - p for c, p in zip(v, prev.get(pair, {}).get(name, _ZERO), strict=True))
+                for name, v in agents.items()
+            }
+            for pair, agents in cum.items()
+        }
+        blocks.append(Block(Path(path).name, r, (r - prev_us) / 3.6e9, sums))
+        prev, prev_us = cum, r
+    info = {
+        "file": Path(path).name,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "commit": header.get("commit"),
+        "mode": header.get("mode"),
+        "source": header.get("source"),
+        "from_us": from_us,
+        "until_us": header.get("until_us"),
+        "start_us": start,
+        "end_us": int(final["r"]),
+        "hours": sum(b.hours for b in blocks),
+        "blocks": len(blocks),
+        "config": header.get("config"),
+    }
+    return info, blocks
+
+
+def load_blocks(
+    paths: Sequence[str | Path], block_rounds: int = BLOCK_ROUNDS
+) -> tuple[list[dict[str, Any]], list[Block]]:
+    """Every file's blocks in time order. Refuses no file, files run at different commits or
+    with different configurations, and files whose times overlap (the same span twice)."""
+    loaded = [session_blocks(p, block_rounds) for p in paths]
+    if not loaded:
+        raise ValueError("no session file")
+    loaded.sort(key=lambda x: (x[0]["start_us"], x[0]["file"]))
+    infos = [i for i, _ in loaded]
+    for a, b in itertools.pairwise(infos):
+        if b["start_us"] < a["end_us"]:
+            raise ValueError(f"{a['file']} and {b['file']} overlap in time")
+        if a["commit"] != b["commit"] or a["config"] != b["config"]:
+            raise ValueError(f"{a['file']} and {b['file']} were run at different commits or configurations")
+    return infos, [b for _, bs in loaded for b in bs]
+
+
+def part(blocks: Sequence[Block], k: int, n: int) -> list[Block]:
+    """The k-th (from 0) of n consecutive parts of the blocks, as equal in count as they come.
+    Only for setting bands on development data."""
+    if not 0 <= k < n:
+        raise ValueError("part: need 0 <= k < n")
+    return list(blocks[k * len(blocks) // n : (k + 1) * len(blocks) // n])
+
+
+def p_two_sided(vals: Sequence[float], reps: int) -> float | None:
+    """Two-sided bootstrap p-value of "the statistic is zero": twice the smaller share of
+    replicates on one side of zero (ties count on both sides), with one added to both counts
+    so it is never zero. None if under half the replicates gave a value."""
+    if len(vals) < reps // 2 or not vals:
+        return None
+    lo = sum(1 for v in vals if v <= 0)
+    hi = sum(1 for v in vals if v >= 0)
+    return min(1.0, 2 * (min(lo, hi) + 1) / (len(vals) + 1))
+
+
+def holm(pvals: dict[str, float | None], alpha: float = ALPHA) -> dict[str, dict[str, Any]]:
+    """Holm's step-down adjustment. The family size is the number of hypotheses given, also
+    those with no p-value (they are never rejected). Adjusted p = the largest, over this and
+    every smaller p, of (hypotheses not yet passed) x p, capped at 1."""
+    m = len(pvals)
+    out: dict[str, dict[str, Any]] = {k: {"p_holm": None, "reject": False} for k in pvals}
+    order = sorted((p, k) for k, p in pvals.items() if p is not None)
+    running = 0.0
+    for i, (p, k) in enumerate(order):
+        running = max(running, min(1.0, (m - i) * p))
+        out[k] = {"p_holm": running, "reject": running <= alpha}
+    return out
+
+
+def _pair_rows(
+    blocks: Sequence[Block], pair: str, name: str, base: str
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """(per-block sums of the variant then the base, hours, blocks that have both). A block
+    without both contributes zeros, as a session without both does in ``score``."""
+    rows = np.zeros((len(blocks), 2 * _TWIN_SUMS))
+    hours = np.zeros(len(blocks))
+    both = 0
+    for i, b in enumerate(blocks):
+        ag = b.sums.get(pair, {})
+        if name in ag and base in ag:
+            rows[i] = ag[name] + ag[base]
+            hours[i] = b.hours
+            both += 1
+    return rows, hours, both
+
+
+def _stats(tot: Sequence[float], hours: float) -> dict[str, float | None]:
+    out = _delta_stats(tot)
+    pnl, bpnl = tot[_TWIN_SUMS - 1], tot[2 * _TWIN_SUMS - 1]
+    out[PER_HOUR] = (pnl - bpnl) / hours if hours > 0 else None
+    return out
+
+
+def base_metrics(blocks: Sequence[Block], pair: str, agent: str) -> dict[str, Any]:
+    """A base agent's own numbers over the blocks that have it (context for the differences)."""
+    tot = [0.0] * _TWIN_SUMS
+    hours, n = 0.0, 0
+    for b in blocks:
+        s = b.sums.get(pair, {}).get(agent)
+        if s is not None:
+            tot = [x + y for x, y in zip(tot, s, strict=True)]
+            hours += b.hours
+            n += 1
+    notional, fills, spread, _a1, _a10, a60, inv, pnl = tot
+    return {
+        "agent": agent,
+        "blocks": n,
+        "hours": hours,
+        "fills": fills,
+        "notional_usd": notional,
+        "pnl_prefee_bps": _bps(pnl, notional),
+        "spread_bps": _bps(spread, notional),
+        "adverse_60s_bps": _bps(a60, notional),
+        "inventory_bps": _bps(inv, notional),
+        "fills_per_hour": fills / hours if hours > 0 else None,
+        "pnl_usd_per_hour": pnl / hours if hours > 0 else None,
+    }
+
+
+def family_stats(
+    blocks: Sequence[Block], reps: int = REPS, seed: int = SEED, alpha: float = ALPHA
+) -> dict[str, Any]:
+    """``bases`` (by strategy name) and ``variants`` (by variant, then pair)."""
+    n = len(blocks)
+    keys = (*DELTA_KEYS, PER_HOUR)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(reps, n)) if n >= 2 else np.zeros((0, n), dtype=np.int64)
+    bases = sorted({base_of(v) for v in FAMILY})
+    out: dict[str, Any] = {
+        "bases": {b.split("/")[0]: {pair: base_metrics(blocks, pair, b) for pair in PAIRS} for b in bases},
+        "variants": {v: {} for v in FAMILY},
+    }
+    pvals: dict[str, float | None] = {}
+    for pair in PAIRS:
+        for v, agent in FAMILY.items():
+            rows, hours, both = _pair_rows(blocks, pair, agent, base_of(v))
+            tot = rows.sum(axis=0)
+            m: dict[str, Any] = {
+                "agent": agent,
+                "base": base_of(v),
+                "blocks": both,
+                "hours": float(hours.sum()),
+                "fills": float(tot[1]),
+                "base_fills": float(tot[_TWIN_SUMS + 1]),
+                **_stats([float(x) for x in tot], float(hours.sum())),
+            }
+            vals: dict[str, list[float]] = {k: [] for k in keys}
+            for lo in range(0, len(idx), _CHUNK):
+                sample = idx[lo : lo + _CHUNK]
+                tots = rows[sample].sum(axis=1)
+                hrs = hours[sample].sum(axis=1)
+                for t, h in zip(tots, hrs, strict=True):
+                    for k, x in _stats([float(c) for c in t], float(h)).items():
+                        if x is not None:
+                            vals[k].append(x)
+            m["p"] = p_two_sided(vals[PRIMARY], reps) if len(idx) else None
+            m["ci95"] = {k: _interval(vals[k], reps) if len(idx) else (None, None) for k in keys}
+            pvals[f"{v}/{pair}"] = m["p"]
+            out["variants"][v][pair] = m
+    for key, h in holm(pvals, alpha).items():
+        v, pair = key.split("/")
+        out["variants"][v][pair].update(h)
+    return out
+
+
+def score_variants(
+    paths: Sequence[str | Path],
+    reps: int = REPS,
+    seed: int = SEED,
+    block_rounds: int = BLOCK_ROUNDS,
+    part_of: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    infos, blocks = load_blocks(paths, block_rounds)
+    if part_of is not None:
+        blocks = part(blocks, *part_of)
+    return {
+        "version": VERSION,
+        "family": list(FAMILY),
+        "pairs": list(PAIRS),
+        "primary": PRIMARY,
+        "alpha": ALPHA,
+        "hypotheses": len(FAMILY) * len(PAIRS),
+        "reps": reps,
+        "seed": seed,
+        "block_rounds": block_rounds,
+        "part": list(part_of) if part_of is not None else None,
+        "inputs": [{k: v for k, v in i.items() if k != "config"} for i in infos],
+        "sessions": len(infos),
+        "blocks": len(blocks),
+        "hours": sum(b.hours for b in blocks),
+        **family_stats(blocks, reps, seed),
+    }
