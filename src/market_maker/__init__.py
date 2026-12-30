@@ -8,6 +8,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -100,19 +101,39 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return 0
 
 
+def tag_commit(tag: str) -> str:
+    """The commit a tag of this checkout points at; refused if there is no such tag."""
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError(f"no tag {tag} in this checkout") from None
+
+
 def cmd_score_variants(args: argparse.Namespace) -> int:
     """Phase 2 variants: block bootstrap and Holm over replay files (aggregates only)."""
-    from market_maker.variants import BLOCK_ROUNDS, score_variants
+    from market_maker.variants import BLOCK_ROUNDS, HELD_OUT, TAG, score_variants
 
+    commit, window = args.commit, tuple(args.window) if args.window else None
     try:
+        if args.held_out:
+            # the one scored run: nothing is the caller's to choose
+            if args.part or commit is not None or window is not None:
+                raise ValueError("--held-out takes no --part, --commit or --window")
+            commit, window = tag_commit(TAG), HELD_OUT
         out = score_variants(
             args.paths,
             reps=args.reps,
             block_rounds=BLOCK_ROUNDS,
             part_of=tuple(args.part) if args.part else None,
-            commit=args.commit,
-            window=tuple(args.window) if args.window else None,
+            commit=commit,
+            window=window,
             block_s=args.block_s,
+            held_out=args.held_out,
         )
     except ValueError as e:
         print(f"refused: {e}", file=sys.stderr)
@@ -445,6 +466,11 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("paths", nargs="+")
     sv.add_argument("--reps", type=int, default=10_000)
     sv.add_argument("--part", type=int, nargs=2, default=None, metavar=("K", "N"), help="K-th of N parts")
+    sv.add_argument(
+        "--held-out",
+        action="store_true",
+        help="the scored run: the pin tag's commit, the held-out window, every setting as frozen",
+    )
     sv.add_argument("--commit", default=None, help="refuse a file that was not run at this commit")
     sv.add_argument(
         "--window",

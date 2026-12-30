@@ -1,4 +1,4 @@
-"""Write the phase 2 variants' bands and void files from the development parts.
+"""Write the phase 2 variants' bands, void and protocol files from the development parts.
 
 Usage: ``uv run python scripts/variant_bands.py PART.json PART.json PART.json --whole ALL.json
 --out-dir prereg`` (the ``score-variants --part K 3`` outputs of the development replays, and the
@@ -11,7 +11,7 @@ import argparse
 import json
 from pathlib import Path
 
-from market_maker.variants import bands_from_parts, void_bands
+from market_maker.variants import bands_from_parts, protocol_bands, void_bands
 
 
 def dump(obj: object) -> str:
@@ -29,6 +29,7 @@ def main() -> int:
     out = Path(args.out_dir)
     (out / "phase2-variants-bands.json").write_text(dump(bands_from_parts(parts, whole)))
     (out / "phase2-variants-void.json").write_text(dump(void_bands()))
+    (out / "phase2-variants-protocol.json").write_text(dump(protocol_bands()))
     return 0
 
 

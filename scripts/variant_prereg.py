@@ -1,8 +1,9 @@
 """The frozen text of ``prereg/phase2-variants.md``, written from the development outputs so that no
 number in it is typed by hand.
 
-Usage: ``uv run python scripts/variant_prereg.py`` (prints the text). A test holds the pushed
-file to this text as its first bytes; later addenda are appended to the file, not made here.
+Usage: ``uv run python scripts/variant_prereg.py`` (prints the text and addendum 1). A test
+holds the pushed file to this text as its first bytes; a later addendum is a new function here
+or is appended to the file by hand, never an edit of what is above it.
 """
 
 from __future__ import annotations
@@ -270,5 +271,178 @@ the held-out recording afterwards is exploratory and is labelled post hoc.
     return text
 
 
+ADDENDUM_1_WRITTEN = "30 December 2026, 15:11 UTC"
+
+
+def addendum_1() -> str:
+    """Appended after the verifier's design read; numbers from the same development outputs."""
+    allj: dict[str, Any] = json.loads((PILOT / "all.json").read_text())
+    sens = allj["sensitivity"]
+
+    def yes(x: bool) -> str:
+        return "yes" if x else "no"
+
+    def g(x: float | None, nd: int = 2) -> str:
+        return f(x, nd).replace("-0.00", "0.00") if x is not None and round(x, nd) == 0 else f(x, nd)
+
+    def dollar_rows() -> str:
+        rows = []
+        for v in FAMILY:
+            for p in PAIRS:
+                m = allj["variants"][v][p]
+                ci = m["ci95"]["pnl_usd_per_hour_delta"]
+                clear = ci[0] > 0 or ci[1] < 0
+                rows.append(
+                    f"| `{FAMILY[v]}` | {NAME[p]} | {f(m[PRIMARY])} | {f(m['fill_ratio'])} | {f(m['pnl_usd_per_hour_delta'])} | {f(ci[0])} to {f(ci[1])} | {yes(clear)} |"
+                )
+        return "\n".join(rows)
+
+    def block_rows() -> str:
+        rows = []
+        for v in FAMILY:
+            for p in PAIRS:
+                m, s4 = allj["variants"][v][p], sens["variants"][v][p]
+                rows.append(
+                    f"| `{FAMILY[v]}` | {NAME[p]} | {g(m['block_autocorr_lag1'])} | {f(m['p'], 4)} | {f(m['p_holm'], 4)} | {yes(m['reject'])} | {f(s4['p'], 4)} | {f(s4['p_holm'], 4)} | {yes(s4['reject'])} |"
+                )
+        return "\n".join(rows)
+
+    acs = [allj["variants"][v][p]["block_autocorr_lag1"] for v in FAMILY for p in PAIRS]
+    rej1 = sum(allj["variants"][v][p]["reject"] for v in FAMILY for p in PAIRS)
+    rej4 = sum(sens["variants"][v][p]["reject"] for v in FAMILY for p in PAIRS)
+    both = sum(
+        allj["variants"][v][p]["reject"] and sens["variants"][v][p]["reject"] for v in FAMILY for p in PAIRS
+    )
+    records = sum(i["records"] for i in allj["inputs"])
+    return f"""
+## Addendum 1 ({ADDENDUM_1_WRITTEN}): before the tag, before any held-out data
+
+Written after the verifier's read of the design. Nothing above is edited. The bands and the
+void file are as above. Where this addendum and the text above differ, the addendum holds.
+
+### 1. What each outcome may be called
+
+The primary statistic is per dollar traded. Four variants trade less than their base by
+design (wide, inv2, calm, front) and one trades more (skew). On the development data both
+base agents lose money before fees, so an agent that trades less loses fewer dollars and one
+that trades more loses more, whatever it does per dollar. The development numbers show both
+cases (USD per hour is the variant's pre-fee P&L minus the base's):
+
+| agent | pair | primary (bps) | fill ratio | USD per hour | 95% interval | clear of zero |
+| --- | --- | --- | --- | --- | --- | --- |
+{dollar_rows()}
+
+So, frozen now:
+
+- A Holm rejection with a positive primary statistic licenses "better per dollar traded than
+  its base", and with a negative one "worse per dollar traded". Nothing more.
+- "Earns more" or "loses less" in dollars may be said only if the 95% interval of
+  `pnl_usd_per_hour_delta` is clear of zero, and only with the fill ratio beside it. That
+  interval is reported for all twelve comparisons and is not corrected for the twelve.
+- No outcome here is called profitable. The statistic is before fees and is a difference
+  from a base that loses money on the development data.
+
+### 2. The scored command, and a graded check of it
+
+Step 3 of "Scored once" is replaced by:
+
+`market-maker score-variants R/*.jsonl --held-out --out variants.json`
+
+`--held-out` takes the commit from the tag `phase2-variants-1` of the checkout and the window
+`[T, E)` from the code, and refuses a part, any other number of replicates, seed or block
+length, and `--commit` or `--window` given by hand. Its output carries `held_out` 1; any
+other run carries 0. Step 4 gains a third grade, `--bands
+prereg/phase2-variants-protocol.json` (claims `H-`: `held_out` at least 1, 10,000 replicates,
+the seed, 3,600 s blocks, 12 comparisons). An output that fails a protocol claim is not the
+scored run and is not published as the result; the frozen command is then run, which changes
+no choice.
+
+### 3. When a step refuses on held-out data
+
+Nothing is repaired or re-chosen to get a score.
+
+- **A span that will not replay.** A span whose replay does not exit 0 with a whole session
+  file, or whose file the scorer refuses on its own (`score-variants <file> --held-out` exits
+  2), is left out. The outcome lists it with the message, and with its records and hours by
+  the coverage log. The other spans are scored, and the void rule applies to what is left.
+- **Too much left out.** If the spans left out hold more than a quarter of the hours recorded
+  in `[T, E)` by the coverage log, all twelve comparisons are void.
+- **The set refuses.** If `score-variants --held-out` refuses the remaining files together
+  (overlap; different commit, configuration, model files or window; round length), all twelve
+  are void.
+- **A fix afterwards** to the code or the store, and a score made with it, is post hoc and is
+  labelled so, beside the void.
+- **A span still open at `E`** (the recorder runs until 02:13:38 UTC on 29 January): its
+  replay stops at the first record that arrived at or after `E` and writes a whole session
+  file; what it holds before `E` counts like any other span. A span with no end line in the
+  coverage log (the recorder was killed) is replayed from its closed files, which is how
+  `replay` reads a store.
+
+### 4. Clocks
+
+A round line carries arrival time on the recorder's clock; the gate at `T` compares exchange
+time. If the recorder's clock ran behind the exchange's by more than the reorder hold
+(500 ms), a fill made just after `T` could sit on a round line stamped before `T`, and the
+scorer would refuse that file ("an agent traded before from_us"). No tolerance is added: the
+case falls under point 3, and that span is left out and listed. Hours next to `T` are
+measured on the recorder's clock and can be off by the clock difference, far below a block.
+
+### 5. Blocks are not independent draws
+
+The bootstrap resamples one-hour blocks as if they were independent. Inventory and
+volatility carry across hours; if a comparison's per-block differences are positively
+correlated, its p-value is too small. On the development blocks the lag-1 autocorrelation of
+the per-block primary difference (consecutive blocks of one span, both agents trading) runs
+from {f(min(acs))} to {f(max(acs))}:
+
+| agent | pair | lag-1 autocorrelation | p (1 h) | Holm (1 h) | rejected (1 h) | p (4 h) | Holm (4 h) | rejected (4 h) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{block_rows()}
+
+- **Sensitivity, reported and never deciding.** The scorer's output has a `sensitivity`
+  section: the same bootstrap and Holm adjustment on blocks of four hours (24 rounds), for all
+  twelve comparisons. The verdicts above (bands, Holm on one-hour blocks, void) are unchanged
+  by it. It is published beside them, with the lag-1 autocorrelation on the held-out blocks,
+  and a rejection that does not hold on four-hour blocks is reported as "not robust to the
+  block length".
+- On the {allj["hours"]:.0f} development hours ({allj["blocks"]} one-hour blocks, {sens["blocks"]} four-hour blocks) the
+  rejections are {rej1} of 12 on one-hour blocks, {rej4} of 12 on four-hour blocks and {both} on both: with
+  this little data a verdict near the line moves with the block length.
+- **Partial blocks.** Block boundaries follow each span's first record, not `T` or the clock
+  hour. The last block of every span is partial (shorter, or up to one round longer), and a
+  span that crosses `T` starts its first block at `T`.
+
+### 6. How each value was chosen
+
+- **0.7 bps per sqrt second and 150 lots** are development medians of the quantity they
+  threshold (the volatility estimate at `as/l3`'s requotes, the size at the touch when
+  `naive/l3` joined), not of any P&L. Each rule is therefore active about half the time on
+  the development data by construction, and may not be on the held-out data; the fill-ratio
+  bands of calm and front lean on that.
+- **k = 0.75, three times the skew, 2 lots** are round values (half the base's k, three
+  times its skew, under half its cap) set without replaying any alternative.
+- Each variant was replayed with exactly one value. No value was changed after its P&L was
+  seen. Before the pilot the only replay was a smoke run of one span of about an hour, to
+  check that the code ran.
+- Two design changes were made on development data before the pilot, neither by P&L: the
+  queue filter was moved from `as/l3` to `naive/l3` because the queue at `as/l3`'s price is
+  usually empty (D-22), and the calm rule was changed from pulling both sides to pulling one,
+  so that it does not hold an inventory with no quote to reduce it.
+- The bands were set on the same {allj["hours"]:.0f} hours the pilot ran on, and the "whole" numbers are
+  not out of sample. The bands are optimistic to that extent, which is why none is narrower
+  than the development interval.
+
+### 7. Tying a replay file to its span
+
+The verifier scores from the replay files and cannot rerun them. Each entry of the scorer's
+`inputs` carries the file's `source` (the span's `start_us`, the name of its one-span store),
+the `records` the replay read and the file's `sha256`. The outcome lists, for every span, its
+records in the coverage log beside the records its replay read: equal for a span read to its
+end, fewer for one cut at `E`. On the development data the 12 replays read {records:,} records,
+equal span by span to the coverage log. A replay file also holds run times, so two replays of
+one span differ in bytes: the `sha256` names the file that was scored, not the span.
+"""
+
+
 if __name__ == "__main__":
-    print(text(), end="")
+    print(text() + addendum_1(), end="")

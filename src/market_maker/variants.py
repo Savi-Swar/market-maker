@@ -49,6 +49,9 @@ PER_HOUR = "pnl_usd_per_hour_delta"
 ALPHA = 0.05
 BLOCK_ROUNDS = 6
 BLOCK_S = 3600  # what a block must be in the scored run: six rounds of 600 s
+SENSITIVITY_BLOCKS = 4  # the same test with blocks this many times as long: reported, not deciding
+TAG = "phase2-variants-1"
+HELD_OUT = (1798675200000000, 1801180800000000)  # [T, E) of prereg/phase2-1.md, in microseconds
 REPS = 10_000
 SEED = 20261230
 _ZERO = (0.0,) * _TWIN_SUMS
@@ -159,6 +162,7 @@ def session_blocks(path: str | Path, block_rounds: int = BLOCK_ROUNDS) -> tuple[
         "hours": sum(b.hours for b in blocks),
         "blocks": len(blocks),
         "round_s": (header.get("config") or {}).get("round_s", 0),
+        "records": final["feed"].get("records"),  # to match against the store's coverage log
         "config": header.get("config"),
     }
     return info, blocks
@@ -283,6 +287,26 @@ def base_metrics(blocks: Sequence[Block], pair: str, agent: str) -> dict[str, An
     }
 
 
+def block_autocorr(blocks: Sequence[Block], pair: str, name: str, base: str) -> float | None:
+    """Lag-1 autocorrelation of the per-block primary difference (the variant's pre-fee P&L in
+    bps of its notional minus the base's), over consecutive blocks of the same file in which
+    both traded. None with fewer than three such neighbours or no variation. Positive: the
+    blocks are not independent draws and the bootstrap's p-value is too small."""
+    diffs: list[tuple[str, int, float]] = []
+    for i, b in enumerate(blocks):
+        ag = b.sums.get(pair, {})
+        if name in ag and base in ag and ag[name][0] > 0 and ag[base][0] > 0:
+            d = 1e4 * (ag[name][_TWIN_SUMS - 1] / ag[name][0] - ag[base][_TWIN_SUMS - 1] / ag[base][0])
+            diffs.append((b.file, i, d))
+    pairs = [(x[2], y[2]) for x, y in itertools.pairwise(diffs) if x[0] == y[0] and y[1] == x[1] + 1]
+    if len(pairs) < 3:
+        return None
+    a, b2 = np.array([q[0] for q in pairs]), np.array([q[1] for q in pairs])
+    if a.std() == 0 or b2.std() == 0:
+        return None
+    return float(np.corrcoef(a, b2)[0, 1])
+
+
 def family_stats(
     blocks: Sequence[Block], reps: int = REPS, seed: int = SEED, alpha: float = ALPHA
 ) -> dict[str, Any]:
@@ -319,6 +343,7 @@ def family_stats(
                     for k, x in _stats([float(c) for c in t], float(h)).items():
                         if x is not None:
                             vals[k].append(x)
+            m["block_autocorr_lag1"] = block_autocorr(blocks, pair, agent, base_of(v))
             m["p"] = p_two_sided(vals[PRIMARY], reps) if len(idx) else None
             m["ci95"] = {k: _interval(vals[k], reps) if len(idx) else (None, None) for k in keys}
             pvals[f"{v}/{pair}"] = m["p"]
@@ -327,6 +352,33 @@ def family_stats(
         v, pair = key.split("/")
         out["variants"][v][pair].update(h)
     return out
+
+
+def sensitivity(
+    paths: Sequence[str | Path],
+    reps: int,
+    seed: int,
+    block_rounds: int,
+    commit: str | None,
+    window: tuple[int, int] | None,
+    block_s: int | None,
+) -> dict[str, Any]:
+    """The same test with blocks ``SENSITIVITY_BLOCKS`` times as long, for every comparison:
+    how much the verdicts lean on one-hour blocks being independent. Reported, never deciding."""
+    rounds = block_rounds * SENSITIVITY_BLOCKS
+    _, blocks = load_blocks(
+        paths, rounds, commit, window, block_s * SENSITIVITY_BLOCKS if block_s is not None else None
+    )
+    stats = family_stats(blocks, reps, seed)["variants"]
+    keep = ("blocks", "hours", PRIMARY, "p", "p_holm", "reject")
+    return {
+        "block_rounds": rounds,
+        "blocks": len(blocks),
+        "variants": {
+            v: {pair: {**{k: m[k] for k in keep}, "ci95": m["ci95"][PRIMARY]} for pair, m in by_pair.items()}
+            for v, by_pair in stats.items()
+        },
+    }
 
 
 def score_variants(
@@ -338,12 +390,22 @@ def score_variants(
     commit: str | None = None,
     window: tuple[int, int] | None = None,
     block_s: int | None = BLOCK_S,
+    held_out: bool = False,
 ) -> dict[str, Any]:
+    """``held_out``: the one scored run. Everything the prediction fixed must be as fixed (no
+    part, the frozen replicates, seed and block, the window ``HELD_OUT``, a named commit, which
+    the command line takes from the tag ``TAG``), or the call is refused; the output then
+    carries ``held_out`` 1, which a frozen claim reads."""
+    if held_out:
+        fixed = (part_of, reps, seed, block_rounds, block_s, window)
+        if fixed != (None, REPS, SEED, BLOCK_ROUNDS, BLOCK_S, HELD_OUT) or commit is None:
+            raise ValueError("the held-out run takes no part, the frozen settings, the window and a commit")
     infos, blocks = load_blocks(paths, block_rounds, commit, window, block_s)
     if part_of is not None:
         blocks = part(blocks, *part_of)
     return {
         "version": VERSION,
+        "held_out": 1 if held_out else 0,
         "family": list(FAMILY),
         "pairs": list(PAIRS),
         "primary": PRIMARY,
@@ -361,6 +423,9 @@ def score_variants(
         "blocks": len(blocks),
         "hours": sum(b.hours for b in blocks),
         **family_stats(blocks, reps, seed),
+        "sensitivity": (
+            sensitivity(paths, reps, seed, block_rounds, commit, window, block_s) if part_of is None else None
+        ),
     }
 
 
@@ -483,3 +548,31 @@ def void_bands() -> dict[str, Any]:
         for pair in PAIRS
     ]
     return {"version": f"{VERSION}-void", "claims": hours + data}
+
+
+def protocol_bands() -> dict[str, Any]:
+    """What the scored run must have been, as a bands file: graded like the void rule, so a run
+    with other settings fails a frozen claim instead of being caught by a reader."""
+
+    def claim(cid: str, note: str, path: str, lo: float, hi: float | None) -> dict[str, Any]:
+        c: dict[str, Any] = {"id": cid, "note": note, "source": "variants", "path": path, "lo": lo}
+        if hi is not None:
+            c["hi"] = hi
+        return c
+
+    return {
+        "version": f"{VERSION}-protocol",
+        "claims": [
+            claim(
+                "H-held-out",
+                "scored with --held-out: the tag's commit, the window [T, E), no part",
+                "held_out",
+                1,
+                None,
+            ),
+            claim("H-reps", "bootstrap replicates", "reps", REPS, REPS),
+            claim("H-seed", "bootstrap seed", "seed", SEED, SEED),
+            claim("H-block", "seconds in a block", "block_s", BLOCK_S, BLOCK_S),
+            claim("H-family", "comparisons in the Holm family", "hypotheses", 12, 12),
+        ],
+    }

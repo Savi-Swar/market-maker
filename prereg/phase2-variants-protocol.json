@@ -1,0 +1,44 @@
+{
+ "version": "phase2-variants-1-protocol",
+ "claims": [
+  {
+   "id": "H-held-out",
+   "note": "scored with --held-out: the tag's commit, the window [T, E), no part",
+   "source": "variants",
+   "path": "held_out",
+   "lo": 1
+  },
+  {
+   "id": "H-reps",
+   "note": "bootstrap replicates",
+   "source": "variants",
+   "path": "reps",
+   "lo": 10000,
+   "hi": 10000
+  },
+  {
+   "id": "H-seed",
+   "note": "bootstrap seed",
+   "source": "variants",
+   "path": "seed",
+   "lo": 20261230,
+   "hi": 20261230
+  },
+  {
+   "id": "H-block",
+   "note": "seconds in a block",
+   "source": "variants",
+   "path": "block_s",
+   "lo": 3600,
+   "hi": 3600
+  },
+  {
+   "id": "H-family",
+   "note": "comparisons in the Holm family",
+   "source": "variants",
+   "path": "hypotheses",
+   "lo": 12,
+   "hi": 12
+  }
+ ]
+}

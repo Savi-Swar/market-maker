@@ -142,7 +142,10 @@ Each is compared with its base on both pairs by pre-fee P&L per traded dollar, w
 bootstrap over one-hour blocks and Holm's correction over the twelve comparisons.
 `prereg/phase2-1.md` stays the primary result. All twelve verdicts will be listed here
 whatever they show, the void ones included; anything else looked at on that recording is post
-hoc and will be labelled so. A replay is not a forward test, and forward-1 runs none of these
+hoc and will be labelled so. A rejection means better or worse per dollar traded than the
+base, not more dollars earned: most variants trade less than their base, and "earns more"
+needs the USD-per-hour interval clear of zero (addendum 1). The same test on four-hour blocks
+is reported beside each verdict and decides nothing. A replay is not a forward test, and forward-1 runs none of these
 agents.
 
 Raw data for it is recorded on one laptop only (never
@@ -182,8 +185,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 601 rules in a copy of
-  HEAD; the test suite fails for all 601. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 636 rules in a copy of
+  HEAD; the test suite fails for all 636. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -220,14 +223,15 @@ work; it applies the same question to a live crypto venue whose public feed is o
   rows by their own time (each range's bounds, every range used, segments kept apart across
   files, files made with other features, rows out of time order) and the offline grader (inclusive
   bounds, a missing source, path, null or non-finite value, every way its bands file can be
-  malformed, and the pin check and named inputs of `grade-offline`). 95 are the phase 2
+  malformed, and the pin check and named inputs of `grade-offline`). 130 are the phase 2
   variants' rules: each variant's one change and that a session runs none of them, the replay
   window (no order before its start, no record at or after its end), the blocks (differences
   of round lines, the final line, a quiet agent, a whole session only, files that overlap or
   differ in commit, configuration, model files or window, a named commit, window and block
   length), the p-value, Holm's adjustment and its family size, and
   the two band rules with their outward rounding, the floor at the development interval,
-  the fill ratio's rules on its logarithm and the two void claims. Reviewers wrote many of them. 121 are reviewers' hand mutants
+  the fill ratio's rules on its logarithm, the two void claims, the held-out run's fixed
+  settings and its protocol claims, the four-hour sensitivity and the block autocorrelation. Reviewers wrote many of them. 121 are reviewers' hand mutants
   as written: 50 on the phase 2 and recorder rules (the verifier's second read of PR 3, 27 of
   which had survived my tests), 58 on the sequence model (PR 4, from a list of 62 of which 33
   had survived), 12 on the scorer's comparison with L3 truth (Verifier 2, PR 5, from a list of

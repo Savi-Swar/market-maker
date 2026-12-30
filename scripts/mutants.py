@@ -2707,8 +2707,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "variants: hours of blocks without both",
         VR,
-        "            hours[i] = b.hours\n",
-        "            pass\n        hours[i] = b.hours\n",
+        "            hours[i] = b.hours\n            both += 1\n",
+        "            both += 1\n        hours[i] = b.hours\n",
     ),
     (
         "variants bands: rule A without one sign",
@@ -2770,8 +2770,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "variants cli: commit not passed on",
         CL,
-        "            commit=args.commit,\n            window=tuple(args.window)",
-        "            window=tuple(args.window)",
+        "            commit=commit,\n            window=window,\n",
+        "            window=window,\n",
     ),
     (
         "variants: named window not checked",
@@ -2818,8 +2818,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "variants cli: window not passed on",
         CL,
-        "            window=tuple(args.window) if args.window else None,\n",
-        "",
+        "            commit=commit,\n            window=window,\n",
+        "            commit=commit,\n",
     ),
     ("variants cli: block length not passed on", CL, "            block_s=args.block_s,\n", ""),
     (
@@ -2908,6 +2908,186 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         '(" (on the logarithm)" if key in BAND_LOG else "")',
         '""',
     ),
+    (
+        "variants: no record count in the inputs",
+        VR,
+        '"records": final["feed"].get("records"),',
+        '"records": None,',
+    ),
+    (
+        "variants autocorr: neighbours across files",
+        VR,
+        "if x[0] == y[0] and y[1] == x[1] + 1]",
+        "if y[1] == x[1] + 1]",
+    ),
+    (
+        "variants autocorr: neighbours across a missing block",
+        VR,
+        "if x[0] == y[0] and y[1] == x[1] + 1]",
+        "if x[0] == y[0]]",
+    ),
+    (
+        "variants autocorr: two neighbours are enough",
+        VR,
+        "    if len(pairs) < 3:\n",
+        "    if len(pairs) < 2:\n",
+    ),
+    (
+        "variants autocorr: no variation not caught",
+        VR,
+        "    if a.std() == 0 or b2.std() == 0:\n",
+        "    if False:\n",
+    ),
+    (
+        "variants autocorr: lag pairs swapped for the same series",
+        VR,
+        "return float(np.corrcoef(a, b2)[0, 1])",
+        "return float(np.corrcoef(a, a)[0, 1])",
+    ),
+    (
+        "variants autocorr: not in the output",
+        VR,
+        'm["block_autocorr_lag1"] = block_autocorr(blocks, pair, agent, base_of(v))',
+        'm["block_autocorr_lag1"] = None',
+    ),
+    (
+        "variants sensitivity: same block length",
+        VR,
+        "    rounds = block_rounds * SENSITIVITY_BLOCKS\n",
+        "    rounds = block_rounds\n",
+    ),
+    (
+        "variants sensitivity: twice as long, not four times",
+        VR,
+        "SENSITIVITY_BLOCKS = 4 ",
+        "SENSITIVITY_BLOCKS = 2 ",
+    ),
+    (
+        "variants sensitivity: block length not checked",
+        VR,
+        "paths, rounds, commit, window, block_s * SENSITIVITY_BLOCKS if block_s is not None else None",
+        "paths, rounds, commit, window, None",
+    ),
+    ("variants sensitivity: computed for a part", VR, "if part_of is None else None", "if True else None"),
+    (
+        "variants held-out: settings not checked",
+        VR,
+        "    if held_out:\n        fixed =",
+        "    if False:\n        fixed =",
+    ),
+    (
+        "variants held-out: commit may be missing",
+        VR,
+        "(None, REPS, SEED, BLOCK_ROUNDS, BLOCK_S, HELD_OUT) or commit is None:",
+        "(None, REPS, SEED, BLOCK_ROUNDS, BLOCK_S, HELD_OUT):",
+    ),
+    (
+        "variants held-out: part not among the fixed settings",
+        VR,
+        "fixed = (part_of, reps, seed, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+        "fixed = (None, reps, seed, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+    ),
+    (
+        "variants held-out: replicates not among the fixed settings",
+        VR,
+        "fixed = (part_of, reps, seed, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+        "fixed = (part_of, REPS, seed, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+    ),
+    (
+        "variants held-out: seed not among the fixed settings",
+        VR,
+        "fixed = (part_of, reps, seed, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+        "fixed = (part_of, reps, SEED, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+    ),
+    (
+        "variants held-out: block length not among the fixed settings",
+        VR,
+        "fixed = (part_of, reps, seed, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+        "fixed = (part_of, reps, seed, block_rounds, BLOCK_S, window)\n        if fixed != (None, REPS,",
+    ),
+    (
+        "variants held-out: window not among the fixed settings",
+        VR,
+        "fixed = (part_of, reps, seed, block_rounds, block_s, window)\n        if fixed != (None, REPS,",
+        "fixed = (part_of, reps, seed, block_rounds, block_s, HELD_OUT)\n        if fixed != (None, REPS,",
+    ),
+    (
+        "variants held-out: every output says it was the held-out run",
+        VR,
+        '"held_out": 1 if held_out else 0,',
+        '"held_out": 1,',
+    ),
+    (
+        "variants held-out: window end moved",
+        VR,
+        "HELD_OUT = (1798675200000000, 1801180800000000)",
+        "HELD_OUT = (1798675200000000, 1801180800000001)",
+    ),
+    (
+        "variants held-out: window start moved",
+        VR,
+        "HELD_OUT = (1798675200000000, 1801180800000000)",
+        "HELD_OUT = (1798675200000001, 1801180800000000)",
+    ),
+    (
+        "variants protocol: held-out claim passes any run",
+        VR,
+        '                "held_out",\n                1,\n',
+        '                "held_out",\n                0,\n',
+    ),
+    ("variants protocol: fewer replicates pass", VR, '"reps", REPS, REPS)', '"reps", 0, REPS)'),
+    ("variants protocol: more replicates pass", VR, '"reps", REPS, REPS)', '"reps", REPS, None)'),
+    (
+        "variants protocol: no seed claim",
+        VR,
+        '            claim("H-seed", "bootstrap seed", "seed", SEED, SEED),\n',
+        "",
+    ),
+    ("variants protocol: any seed passes", VR, '"seed", SEED, SEED)', '"seed", 0, None)'),
+    (
+        "variants protocol: longer blocks pass",
+        VR,
+        '"block_s", BLOCK_S, BLOCK_S)',
+        '"block_s", BLOCK_S, None)',
+    ),
+    ("variants protocol: a smaller family passes", VR, '"hypotheses", 12, 12)', '"hypotheses", 1, 12)'),
+    (
+        "variants cli: --held-out with a part, commit or window accepted",
+        CL,
+        "if args.part or commit is not None or window is not None:",
+        "if False:",
+    ),
+    (
+        "variants cli: --held-out with --part accepted",
+        CL,
+        "if args.part or commit is not None or window is not None:",
+        "if commit is not None or window is not None:",
+    ),
+    (
+        "variants cli: --held-out with --commit accepted",
+        CL,
+        "if args.part or commit is not None or window is not None:",
+        "if args.part or window is not None:",
+    ),
+    (
+        "variants cli: --held-out with --window accepted",
+        CL,
+        "if args.part or commit is not None or window is not None:",
+        "if args.part or commit is not None:",
+    ),
+    ("variants cli: --held-out not passed on", CL, "            held_out=args.held_out,\n", ""),
+    (
+        "variants cli: tag commit read from any ref of that name",
+        CL,
+        'f"refs/tags/{tag}^{{commit}}"',
+        'f"{tag}^{{commit}}"',
+    ),
+    (
+        "variants cli: tag object taken for its commit",
+        CL,
+        'f"refs/tags/{tag}^{{commit}}"',
+        'f"refs/tags/{tag}"',
+    ),
 ]
 
 
@@ -2946,6 +3126,13 @@ def main() -> int:
                 print(f"ERROR  {name}: snippet occurs {pristine.count(old)} times", flush=True)
                 survivors.append(name)
                 continue
+            if rel.endswith(".py"):
+                try:  # a mutant that does not parse is "killed" by the import, not by a test
+                    compile(pristine.replace(old, new), rel, "exec")
+                except SyntaxError as e:
+                    print(f"ERROR  {name}: the mutant is not valid Python ({e.msg})", flush=True)
+                    survivors.append(name)
+                    continue
             path.write_text(pristine.replace(old, new))
             try:
                 p = subprocess.run(

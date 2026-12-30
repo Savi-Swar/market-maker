@@ -23,20 +23,27 @@ from market_maker.strategy import AvellanedaStoikov, NaiveTouch
 from market_maker.variants import (
     BAND_KEYS,
     FAMILY,
+    HELD_OUT,
     PAIRS,
     PER_HOUR,
     PRIMARY,
+    SEED,
+    SENSITIVITY_BLOCKS,
+    TAG,
     VOID_MIN_HOURS,
     Block,
     band,
     bands_from_parts,
     base_of,
+    block_autocorr,
     family_stats,
     holm,
     load_blocks,
     p_two_sided,
     part,
+    protocol_bands,
     score_variants,
+    sensitivity,
     session_blocks,
     void_bands,
 )
@@ -283,7 +290,7 @@ def write_session(
                 "kind": "final" if last else "round",
                 "round": i + 1,
                 "r": r,
-                "feed": {"wall_s": (r - start_us) / 1e6},
+                "feed": {"wall_s": (r - start_us) / 1e6, "records": 1000 * (i + 1)},
                 "pairs": {p: {"agents": agents} for p in ("btcusd", "ethusd")},
             }
         )
@@ -612,6 +619,181 @@ def test_score_variants_output_and_cli(tmp_path: Path, capsys: pytest.CaptureFix
     wa = span(tmp_path, "wa.jsonl", T0, n=9, from_us=w[0], until_us=w[1])
     assert main(["score-variants", str(wa), "--reps", "100", "--window", str(w[0]), str(w[1])]) == 0
     assert json.loads(capsys.readouterr().out)["window"] == list(w)
+    # the records each replay read, from its final line: to match against the coverage log
+    assert [i["records"] for i in out["inputs"]] == [12000, 9000]
+
+
+def test_block_autocorrelation_by_hand() -> None:
+    def blocks(diffs: list[float | None], file: str = "f") -> list[Block]:
+        # the base makes 0 bps on 100 USD, the variant d bps on 50 USD; None: the variant is absent
+        out = []
+        for i, d in enumerate(diffs):
+            ag = {"as/l3": sums(100.0, 2, 0.0)}
+            if d is not None:
+                ag["as:wide/l3"] = sums(50.0, 1, 50.0 * d / 1e4)
+            out.append(Block(file, i, 1.0, {"btcusd": ag}))
+        return out
+
+    def ac(bs: list[Block]) -> float | None:
+        return block_autocorr(bs, "btcusd", "as:wide/l3", "as/l3")
+
+    # neighbours (1,2) (2,3) (3,5) (5,4): by hand, the correlation of [1,2,3,5] with [2,3,5,4]
+    x, y = [1.0, 2.0, 3.0, 5.0], [2.0, 3.0, 5.0, 4.0]
+    mx, my = sum(x) / 4, sum(y) / 4
+    want = (
+        sum((a - mx) * (b - my) for a, b in zip(x, y, strict=True))
+        / (sum((a - mx) ** 2 for a in x) * sum((b - my) ** 2 for b in y)) ** 0.5
+    )
+    assert want == pytest.approx(0.6803, abs=1e-4)
+    assert ac(blocks([1, 2, 3, 5, 4])) == pytest.approx(want)
+    assert ac(blocks([1, 2, 1, 2, 1, 2])) == pytest.approx(-1.0)  # alternating
+    assert ac(blocks([1, 2, 3, 4])) == pytest.approx(1.0)  # three neighbours are enough
+    assert ac(blocks([1, 2, 3])) is None  # two are not
+    assert ac(blocks([2, 2, 2, 2, 2])) is None  # no variation
+    # a block without the variant breaks the chain: (1,2) (3,5) (5,4) are the neighbours left
+    gap = ac(blocks([1, 2, None, 3, 5, 4]))
+    x, y = [1.0, 3.0, 5.0], [2.0, 5.0, 4.0]
+    mx, my = sum(x) / 3, sum(y) / 3
+    want = (
+        sum((a - mx) * (b - my) for a, b in zip(x, y, strict=True))
+        / (sum((a - mx) ** 2 for a in x) * sum((b - my) ** 2 for b in y)) ** 0.5
+    )
+    assert gap == pytest.approx(want) and gap != pytest.approx(ac(blocks([1, 2, 3, 5, 4])))
+    # ... and so does the end of a file: the last block of one span is not the next one's neighbour
+    two = [*blocks([1, 2, 3], "f"), *blocks([5, 4, 6], "g")]
+    assert ac(two) == pytest.approx(0.7483, abs=1e-4)  # neighbours (1,2) (2,3) (5,4) (4,6)
+    assert ac(blocks([1, 2, 3, 5, 4, 6])) == pytest.approx(0.7, abs=1e-4)  # one file: (3,5) counts too
+    # a block in which one of the two did not trade has no difference in bps
+    idle = blocks([1, 2, 3, 5, 4])
+    idle[2] = Block("f", 2, 1.0, {"btcusd": {"as/l3": sums(100.0, 2, 0.0), "as:wide/l3": sums(0.0, 0, 0.0)}})
+    assert ac(idle) is None  # neighbours left: (1,2) (5,4)
+
+
+def test_the_longer_block_sensitivity_and_the_held_out_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import market_maker
+
+    t, e = HELD_OUT
+    assert (t, e, TAG, SENSITIVITY_BLOCKS) == (1798675200000000, 1801180800000000, "phase2-variants-1", 4)
+    kw = {"from_us": t, "until_us": e}
+    a = span(tmp_path, "a.jsonl", t + H, n=60, **kw)  # 10 hours
+    b = span(tmp_path, "b.jsonl", t + 20 * H, n=30, **kw)  # 5 hours
+    out = score_variants([a, b], reps=100, window=(t, e))
+    # the same test on blocks four times as long: 24 rounds; 10 h -> 3 blocks, 5 h -> 2
+    sens = out["sensitivity"]
+    assert (out["blocks"], sens["blocks"], sens["block_rounds"], out["held_out"]) == (15, 5, 24, 0)
+    w, sw = out["variants"]["wide"]["btcusd"], sens["variants"]["wide"]["btcusd"]
+    assert set(sw) == {"blocks", "hours", PRIMARY, "p", "p_holm", "reject", "ci95"}
+    assert sw["blocks"] == 5 and sw["hours"] == pytest.approx(w["hours"]) == pytest.approx(15.0)
+    assert sw[PRIMARY] == pytest.approx(w[PRIMARY])  # the pooled value does not depend on the blocks
+    assert sw["ci95"] != w["ci95"][PRIMARY] and len(sw["ci95"]) == 2
+    assert set(sens["variants"]) == set(FAMILY) and set(sens["variants"]["front"]) == set(PAIRS)
+    assert score_variants([a, b], reps=100, part_of=(0, 3))["sensitivity"] is None
+    # the sensitivity honours the same refusals: four hours of rounds must be four hours
+    with pytest.raises(ValueError, match="are not 14400 s"):
+        sensitivity([a, b], 100, SEED, 5, None, None, 3600)
+
+    # the held-out run: everything as frozen, or refused
+    ok = score_variants([a, b], window=(t, e), commit="c1", held_out=True)
+    assert (ok["held_out"], ok["reps"], ok["seed"], ok["block_s"], ok["window"]) == (
+        1,
+        10_000,
+        SEED,
+        3600,
+        [t, e],
+    )
+    for bad in (
+        {"part_of": (0, 3)},
+        {"reps": 9_999},
+        {"seed": SEED + 1},
+        {"block_rounds": 3, "block_s": 1800},
+        {"block_s": None},
+        {"window": (t, e - 1)},
+        {"window": None},
+        {"commit": None},
+    ):
+        with pytest.raises(ValueError, match="the held-out run takes"):
+            score_variants([a, b], **{"window": (t, e), "commit": "c1", **bad}, held_out=True)  # type: ignore[arg-type]
+
+    # the command takes the commit from the tag and the window from the code
+    monkeypatch.setattr(market_maker, "tag_commit", lambda tag: {"phase2-variants-1": "c1"}[tag])
+    dest = tmp_path / "v.json"
+    assert main(["score-variants", str(a), str(b), "--held-out", "--out", str(dest)]) == 0
+    got = json.loads(dest.read_text())
+    assert (got["held_out"], got["commit"], got["window"], got["part"]) == (1, "c1", [t, e], None)
+    assert got == json.loads(json.dumps(ok))
+    for extra in (["--part", "0", "3"], ["--commit", "c1"], ["--window", str(t), str(e)]):
+        assert main(["score-variants", str(a), str(b), "--held-out", *extra]) == 2
+        assert "--held-out takes no" in capsys.readouterr().err
+    for extra in (["--reps", "100"], ["--block-s", "600"]):
+        assert main(["score-variants", str(a), str(b), "--held-out", *extra]) == 2
+        assert "the held-out run takes" in capsys.readouterr().err
+    # a replay run at another commit than the tag's, or without the window, is refused
+    monkeypatch.setattr(market_maker, "tag_commit", lambda tag: "c2")
+    assert main(["score-variants", str(a), str(b), "--held-out"]) == 2
+    assert "not c2" in capsys.readouterr().err
+    monkeypatch.setattr(market_maker, "tag_commit", lambda tag: "c1")
+    plain = span(tmp_path, "plain.jsonl", t + 40 * H, n=12)
+    assert main(["score-variants", str(plain), "--held-out"]) == 2
+    assert "not replayed with the window" in capsys.readouterr().err
+
+    # the protocol claims: graded like the void rule
+    proto = protocol_bands()
+    check_offline_bands(proto)
+    assert proto["version"] == "phase2-variants-1-protocol"
+    assert [c["id"] for c in proto["claims"]] == ["H-held-out", "H-reps", "H-seed", "H-block", "H-family"]
+
+    def results(doc: dict[str, Any]) -> dict[str, str]:
+        return {c["id"]: c["result"] for c in grade_offline({"variants": doc}, proto)["claims"]}
+
+    assert set(results(ok).values()) == {"pass"}
+    loose = score_variants([a, b], reps=100, window=(t, e), commit="c1")
+    assert results(loose) == {
+        "H-held-out": "fail",
+        "H-reps": "fail",
+        "H-seed": "pass",
+        "H-block": "pass",
+        "H-family": "pass",
+    }
+    assert results({**ok, "seed": SEED + 1, "block_s": 7200, "hypotheses": 11}) == {
+        "H-held-out": "pass",
+        "H-reps": "pass",
+        "H-seed": "fail",
+        "H-block": "fail",
+        "H-family": "fail",
+    }
+    assert results({**ok, "reps": 10_001})["H-reps"] == "fail"
+
+
+def test_tag_commit_reads_the_tag_or_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from market_maker import tag_commit
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "f").write_text("1")
+    git("add", "f")
+    git("commit", "-q", "-m", "one")
+    first = git("rev-parse", "HEAD")
+    git("tag", "-a", "pin", "-m", "pin")  # an annotated tag: its own object, not the commit
+    (tmp_path / "f").write_text("2")
+    git("commit", "-q", "-am", "two")
+    git("branch", "other-name")
+    monkeypatch.chdir(tmp_path)
+    assert tag_commit("pin") == first != git("rev-parse", "HEAD") and first != git("rev-parse", "pin")
+    for missing in ("nope", "other-name"):  # a branch of that name is not a tag
+        with pytest.raises(ValueError, match=f"no tag {missing}"):
+            tag_commit(missing)
 
 
 def test_replay_score_grade_end_to_end(
@@ -799,6 +981,11 @@ def test_the_frozen_bands_follow_from_the_committed_development_replays(tmp_path
 
     assert (ROOT / "prereg/phase2-variants-bands.json").read_text() == dump(bands_from_parts(parts, whole))
     assert (ROOT / "prereg/phase2-variants-void.json").read_text() == dump(void_bands())
+    assert (ROOT / "prereg/phase2-variants-protocol.json").read_text() == dump(protocol_bands())
+    # the development outputs are not the scored run, and the protocol claims say so
+    proto = {c["id"]: c["result"] for c in grade_offline({"variants": whole}, protocol_bands())["claims"]}
+    assert proto["H-held-out"] == "fail" and set(proto.values()) == {"pass", "fail"}
+    assert whole["sensitivity"]["block_rounds"] == 24 and sum(i["records"] for i in whole["inputs"]) > 0
     # every band holds the three values it was made from
     claims = bands_from_parts(parts, whole)["claims"]
     assert len(claims) == 24
@@ -816,4 +1003,5 @@ def test_the_prediction_text_is_written_from_the_development_outputs() -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     pushed = (ROOT / "prereg/phase2-variants.md").read_text()
-    assert pushed.startswith(mod.text())  # addenda may follow; the first bytes are these
+    assert pushed.startswith(mod.text() + mod.addendum_1())  # later addenda may follow these bytes
+    assert mod.addendum_1().startswith("\n## Addendum 1 (30 December 2026, ")
