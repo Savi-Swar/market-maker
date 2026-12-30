@@ -1005,7 +1005,8 @@ def test_the_prediction_text_is_written_from_the_development_outputs() -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     pushed = (ROOT / "prereg/phase2-variants.md").read_text()
-    frozen = mod.text() + mod.addendum_1() + mod.addendum_2()
+    frozen = mod.text() + mod.addendum_1() + mod.addendum_2() + mod.addendum_3()
     assert pushed.startswith(frozen)  # later addenda may follow these bytes
     assert mod.addendum_2().startswith("\n## Addendum 2 (30 December 2026, ")
+    assert mod.addendum_3().startswith("\n## Addendum 3 (30 December 2026, ")
     assert mod.addendum_1().startswith("\n## Addendum 1 (30 December 2026, ")

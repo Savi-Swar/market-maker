@@ -485,5 +485,32 @@ addendum holds.
 """
 
 
+ADDENDUM_3_WRITTEN = "30 December 2026, 15:27 UTC"
+
+
+def addendum_3() -> str:
+    """Appended after the verifier's read of addendum 1; words only."""
+    return f"""
+## Addendum 3 ({ADDENDUM_3_WRITTEN}): before the tag, before any held-out data
+
+Two sentences of addenda 1 and 2 could be read two ways; this fixes the reading. Nothing above
+is edited, and no number changes.
+
+1. **A replay stopped from outside is not a refusal.** "Interrupted" (addendum 2, point 2)
+   means the replay or the scoring run was ended by something outside it: killed by a person
+   or a lock, the machine slept, lost power or restarted, or its disk filled. Such a run is
+   run again unchanged at the tagged commit, as often as needed, and each restart is listed in
+   the outcome with its reason and time. A span is "left out" (addendum 1, point 3) only when
+   its replay, on a machine that stayed up with free disk, stops on its own error or writes a
+   file the scorer refuses; that replay is not run again to get a different answer. A replay
+   ended from outside three times at the same record count (the operating system killing it
+   for memory, say) is treated as stopping on its own error, and its span is left out.
+2. **Where the tag goes.** The tag `phase2-variants-1` is pushed before `T` on the commit the
+   verifier cleared, or on the merge commit of that head if the two have the same tree. The
+   held-out replays are run from a checkout of the tagged commit, so their header commit is
+   the one `--held-out` reads from the tag.
+"""
+
+
 if __name__ == "__main__":
-    print(text() + addendum_1() + addendum_2(), end="")
+    print(text() + addendum_1() + addendum_2() + addendum_3(), end="")
