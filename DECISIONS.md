@@ -188,7 +188,9 @@ sign-offs to Savi.
   that still misses its place is counted (`reorder.late`). On the recordings so far (development data) the
   effect on fill counts has no fixed direction. With the touch-joining strategy the level
   models moved by under 2% either way, pro-rata rose about 10% on BTC/USD, and the L3 model
-  moved by under 1% on my recordings and by up to 4% on a reviewer's. With Avellaneda-Stoikov
+  moved by under 1% on the 2.1 hours and the 6-minute recording, by 1.9% (214 to 210) on the
+  12-minute one, and by up to 4% on a reviewer's (corrected 2026-12-30; it said under 1% on all of
+  mine). With Avellaneda-Stoikov
   it is larger: back of queue fell 13%, and the L3 model went from 209 to 248 fills on
   BTC/USD in 2.1 hours and from 59 to 47 on ETH/USD in a reviewer's 40 minutes.
   Simulated time is exchange time, so the hold delays no simulated decision.
