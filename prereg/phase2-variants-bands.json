@@ -1,0 +1,197 @@
+{
+ "version": "phase2-variants-1",
+ "claims": [
+  {
+   "id": "P-wide-btcusd",
+   "note": "primary, rule B",
+   "source": "variants",
+   "path": "variants/wide/btcusd/pnl_prefee_bps_delta",
+   "lo": -0.85,
+   "hi": 0.7
+  },
+  {
+   "id": "F-wide-btcusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/wide/btcusd/fill_ratio",
+   "lo": 0.3,
+   "hi": 0.86
+  },
+  {
+   "id": "P-wide-ethusd",
+   "note": "primary, rule A, widened to the development interval",
+   "source": "variants",
+   "path": "variants/wide/ethusd/pnl_prefee_bps_delta",
+   "lo": -0.57,
+   "hi": 0.08
+  },
+  {
+   "id": "F-wide-ethusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/wide/ethusd/fill_ratio",
+   "lo": 0.29,
+   "hi": 0.88
+  },
+  {
+   "id": "P-skew-btcusd",
+   "note": "primary, rule B",
+   "source": "variants",
+   "path": "variants/skew/btcusd/pnl_prefee_bps_delta",
+   "lo": -0.54,
+   "hi": 1.38
+  },
+  {
+   "id": "F-skew-btcusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/skew/btcusd/fill_ratio",
+   "lo": 1.11,
+   "hi": 2.58
+  },
+  {
+   "id": "P-skew-ethusd",
+   "note": "primary, rule A",
+   "source": "variants",
+   "path": "variants/skew/ethusd/pnl_prefee_bps_delta",
+   "lo": 0.19,
+   "hi": 1.67
+  },
+  {
+   "id": "F-skew-ethusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/skew/ethusd/fill_ratio",
+   "lo": 1.18,
+   "hi": 2.5
+  },
+  {
+   "id": "P-inv2-btcusd",
+   "note": "primary, rule B",
+   "source": "variants",
+   "path": "variants/inv2/btcusd/pnl_prefee_bps_delta",
+   "lo": -0.72,
+   "hi": 1.15
+  },
+  {
+   "id": "F-inv2-btcusd",
+   "note": "secondary, rule B (on the logarithm)",
+   "source": "variants",
+   "path": "variants/inv2/btcusd/fill_ratio",
+   "lo": 0.71,
+   "hi": 1.19
+  },
+  {
+   "id": "P-inv2-ethusd",
+   "note": "primary, rule B, widened to the development interval",
+   "source": "variants",
+   "path": "variants/inv2/ethusd/pnl_prefee_bps_delta",
+   "lo": -0.29,
+   "hi": 0.43
+  },
+  {
+   "id": "F-inv2-ethusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/inv2/ethusd/fill_ratio",
+   "lo": 0.83,
+   "hi": 0.98
+  },
+  {
+   "id": "P-calm-btcusd",
+   "note": "primary, rule B",
+   "source": "variants",
+   "path": "variants/calm/btcusd/pnl_prefee_bps_delta",
+   "lo": -0.72,
+   "hi": 1.41
+  },
+  {
+   "id": "F-calm-btcusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/calm/btcusd/fill_ratio",
+   "lo": 0.39,
+   "hi": 0.94
+  },
+  {
+   "id": "P-calm-ethusd",
+   "note": "primary, rule A, widened to the development interval",
+   "source": "variants",
+   "path": "variants/calm/ethusd/pnl_prefee_bps_delta",
+   "lo": 0.11,
+   "hi": 0.99
+  },
+  {
+   "id": "F-calm-ethusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/calm/ethusd/fill_ratio",
+   "lo": 0.38,
+   "hi": 0.91
+  },
+  {
+   "id": "P-linear-btcusd",
+   "note": "primary, rule A, widened to the development interval",
+   "source": "variants",
+   "path": "variants/linear/btcusd/pnl_prefee_bps_delta",
+   "lo": -0.03,
+   "hi": 0.54
+  },
+  {
+   "id": "F-linear-btcusd",
+   "note": "secondary, rule B (on the logarithm)",
+   "source": "variants",
+   "path": "variants/linear/btcusd/fill_ratio",
+   "lo": 0.78,
+   "hi": 1.08
+  },
+  {
+   "id": "P-linear-ethusd",
+   "note": "primary, rule B",
+   "source": "variants",
+   "path": "variants/linear/ethusd/pnl_prefee_bps_delta",
+   "lo": -0.86,
+   "hi": 1.03
+  },
+  {
+   "id": "F-linear-ethusd",
+   "note": "secondary, rule B (on the logarithm)",
+   "source": "variants",
+   "path": "variants/linear/ethusd/fill_ratio",
+   "lo": 0.75,
+   "hi": 1.17
+  },
+  {
+   "id": "P-front-btcusd",
+   "note": "primary, rule B",
+   "source": "variants",
+   "path": "variants/front/btcusd/pnl_prefee_bps_delta",
+   "lo": -0.43,
+   "hi": 0.28
+  },
+  {
+   "id": "F-front-btcusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/front/btcusd/fill_ratio",
+   "lo": 0.36,
+   "hi": 0.79
+  },
+  {
+   "id": "P-front-ethusd",
+   "note": "primary, rule B",
+   "source": "variants",
+   "path": "variants/front/ethusd/pnl_prefee_bps_delta",
+   "lo": -1.16,
+   "hi": 0.74
+  },
+  {
+   "id": "F-front-ethusd",
+   "note": "secondary, rule A (on the logarithm)",
+   "source": "variants",
+   "path": "variants/front/ethusd/fill_ratio",
+   "lo": 0.17,
+   "hi": 0.72
+  }
+ ]
+}

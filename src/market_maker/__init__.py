@@ -69,6 +69,9 @@ def cmd_replay(args: argparse.Namespace) -> int:
     the start of the recording). ``--until-us``: stop at the first record that arrived at or
     after it. Both are written to the header."""
     meta: dict[str, object] = {"mode": "replay", "source": Path(args.path).name}
+    if args.linear_model and not args.variants:
+        print("refused: --linear-model is read only with --variants", file=sys.stderr)
+        return 2
     if args.variants:
         try:
             models = dict(kv.split("=", 1) for kv in args.linear_model)
@@ -107,6 +110,9 @@ def cmd_score_variants(args: argparse.Namespace) -> int:
             reps=args.reps,
             block_rounds=BLOCK_ROUNDS,
             part_of=tuple(args.part) if args.part else None,
+            commit=args.commit,
+            window=tuple(args.window) if args.window else None,
+            block_s=args.block_s,
         )
     except ValueError as e:
         print(f"refused: {e}", file=sys.stderr)
@@ -439,6 +445,18 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("paths", nargs="+")
     sv.add_argument("--reps", type=int, default=10_000)
     sv.add_argument("--part", type=int, nargs=2, default=None, metavar=("K", "N"), help="K-th of N parts")
+    sv.add_argument("--commit", default=None, help="refuse a file that was not run at this commit")
+    sv.add_argument(
+        "--window",
+        type=int,
+        nargs=2,
+        default=None,
+        metavar=("FROM_US", "UNTIL_US"),
+        help="refuse a file not replayed with exactly this window",
+    )
+    sv.add_argument(
+        "--block-s", type=int, default=3600, help="refuse replays whose six rounds are not this long"
+    )
     sv.add_argument("--out", default=None)
     sv.set_defaults(fn=cmd_score_variants)
     sc = sub.add_parser("score", help="pool session aggregate files into metrics with bootstrap CIs")

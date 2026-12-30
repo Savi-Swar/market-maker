@@ -333,3 +333,42 @@ sign-offs to Savi.
   ridge one (D-19); skew the spread instead of the centre; pull the quote on the side the
   forecast is against.
 - Savi: signed as the default, 2026-12-29 ("are you waiting on things for me. i okay everything!", relayed by Control)
+
+### D-22 Phase 2 variants: six one-change agents on the held-out recording (S)
+
+Added 2026-12-30 at Savi's direction via Control ("5-6 more variants, so one weak result
+doesn't leave us with nothing"), before the phase 2 held-out window opens. Prediction:
+`prereg/phase2-variants.md`, tag `phase2-variants-1`. Every value below is proposed.
+
+- **Proposed:** six agents under the L3 model at the default latency, each one change from a
+  base agent that runs beside it on the same events, replayed offline on the recording made
+  in the phase 2 held-out window (a replay, not a forward test; sessions do not run them):
+
+  | agent | base | the one change |
+  | --- | --- | --- |
+  | `as:wide/l3` | `as/l3` | k = 0.75 instead of 1.5: the fixed part of the spread is 2.58 bps instead of 1.31 |
+  | `as:skew/l3` | `as/l3` | three times the inventory skew of the reservation price, same spread |
+  | `as:inv2/l3` | `as/l3` | inventory cap of 2 lots instead of 5 |
+  | `as:calm/l3` | `as/l3` | while the EWMA volatility is above 0.7 bps per sqrt second, quote only the side that brings the inventory back toward zero (its usual full lot), and neither side when flat |
+  | `as:linear/l3` | `as/l3` | reservation price centred on the ridge's 10 s forecast (D-21's agent, with the model files frozen by `phase2-1`) |
+  | `naive:front/l3` | `naive/l3` | join the touch only if at most 150 lots rest at that price when the agent decides; an order already resting is kept |
+
+- **Where the two thresholds come from** (development data only, three development spans,
+  the first 6 million records of each for the volatility and 2.5 million of two of them for
+  the queue): the median EWMA volatility at `as/l3`'s requotes was 0.60 to 0.77 bps per sqrt
+  second on BTC/USD and 0.64 to 0.73 on ETH/USD, so 0.7 splits the time about in half; the
+  median size resting at the touch when `naive/l3` joined it was 142 to 156 lots on BTC/USD
+  and 180 lots on ETH/USD, so 150 lots keeps about half the joins.
+- **Why the queue filter is on the naive agent.** `as/l3` quotes at a price nobody else is
+  at: in the same samples the size resting at its price when it joined was zero for at
+  least 90% of its BTC/USD joins and at least half of its ETH/USD joins. A queue rule would
+  change almost nothing there. The naive agent joins the touch, where there is a queue.
+- **Measure:** pre-fee P&L in bps of traded notional, variant minus base (primary), and the
+  ratio of filled notional; one-hour blocks, a block bootstrap, and Holm's correction over
+  the twelve comparisons (six variants on two pairs). Every one is reported.
+- **Alternatives:** other values of each parameter; a volatility rule that pulls both sides
+  (it would leave the inventory open while it waits); a queue rule that also cancels an order
+  whose queue has not moved; the sequence model's forecast as a seventh variant (left out:
+  phase2-1 predicts it does not beat the ridge at 10 s, and its inference would make the
+  replay several times slower).
+- Savi: ______

@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,7 @@ PRIMARY = "pnl_prefee_bps_delta"
 PER_HOUR = "pnl_usd_per_hour_delta"
 ALPHA = 0.05
 BLOCK_ROUNDS = 6
+BLOCK_S = 3600  # what a block must be in the scored run: six rounds of 600 s
 REPS = 10_000
 SEED = 20261230
 _ZERO = (0.0,) * _TWIN_SUMS
@@ -120,6 +122,12 @@ def session_blocks(path: str | Path, block_rounds: int = BLOCK_ROUNDS) -> tuple[
         ends[-1] = final
     else:
         ends.append(final)
+    # before the scored window no agent may have traded: every line, not only the block ends
+    for line in [*lines, final]:
+        if int(line["r"]) <= start and any(
+            v != _ZERO for a in _cumulative(line, {}).values() for v in a.values()
+        ):
+            raise ValueError(f"{path}: an agent traded before from_us")
     blocks: list[Block] = []
     prev: dict[str, dict[str, tuple[float, ...]]] = {}
     prev_us = start
@@ -127,9 +135,6 @@ def session_blocks(path: str | Path, block_rounds: int = BLOCK_ROUNDS) -> tuple[
         cum = _cumulative(line, prev)
         r = int(line["r"])
         if r <= start:
-            # before the scored window: no agent may have traded yet
-            if any(v != _ZERO for agents in cum.values() for v in agents.values()):
-                raise ValueError(f"{path}: an agent traded before from_us")
             continue
         sums = {
             pair: {
@@ -146,32 +151,52 @@ def session_blocks(path: str | Path, block_rounds: int = BLOCK_ROUNDS) -> tuple[
         "commit": header.get("commit"),
         "mode": header.get("mode"),
         "source": header.get("source"),
+        "linear_models_sha256": header.get("linear_models_sha256"),
         "from_us": from_us,
         "until_us": header.get("until_us"),
         "start_us": start,
         "end_us": int(final["r"]),
         "hours": sum(b.hours for b in blocks),
         "blocks": len(blocks),
+        "round_s": (header.get("config") or {}).get("round_s", 0),
         "config": header.get("config"),
     }
     return info, blocks
 
 
 def load_blocks(
-    paths: Sequence[str | Path], block_rounds: int = BLOCK_ROUNDS
+    paths: Sequence[str | Path],
+    block_rounds: int = BLOCK_ROUNDS,
+    commit: str | None = None,
+    window: tuple[int, int] | None = None,
+    block_s: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[Block]]:
-    """Every file's blocks in time order. Refuses no file, files run at different commits or
-    with different configurations, and files whose times overlap (the same span twice)."""
+    """Every file's blocks in time order. Refuses no file; files that differ in commit,
+    configuration, linear model files or replay window; files whose times overlap (the same
+    span twice); and, when the argument is given, a file not run at exactly ``commit``, a file
+    whose header does not carry exactly ``window`` (``from_us``, ``until_us``), and a round
+    length that does not make a block ``block_s`` seconds."""
     loaded = [session_blocks(p, block_rounds) for p in paths]
     if not loaded:
         raise ValueError("no session file")
+    for info, _ in loaded:
+        if commit is not None and info["commit"] != commit:
+            raise ValueError(f"{info['file']} was run at commit {info['commit']}, not {commit}")
+        if window is not None and (info["from_us"], info["until_us"]) != window:
+            raise ValueError(f"{info['file']} was not replayed with the window {window}")
+        if block_s is not None and info["round_s"] * block_rounds != block_s:
+            raise ValueError(
+                f"{info['file']}: {block_rounds} rounds of {info['round_s']} s are not {block_s} s"
+            )
     loaded.sort(key=lambda x: (x[0]["start_us"], x[0]["file"]))
     infos = [i for i, _ in loaded]
+    same = ("commit", "config", "linear_models_sha256", "from_us", "until_us")
     for a, b in itertools.pairwise(infos):
         if b["start_us"] < a["end_us"]:
             raise ValueError(f"{a['file']} and {b['file']} overlap in time")
-        if a["commit"] != b["commit"] or a["config"] != b["config"]:
-            raise ValueError(f"{a['file']} and {b['file']} were run at different commits or configurations")
+        differ = [k for k in same if a[k] != b[k]]
+        if differ:
+            raise ValueError(f"{a['file']} and {b['file']} differ in {differ}")
     return infos, [b for _, bs in loaded for b in bs]
 
 
@@ -310,8 +335,11 @@ def score_variants(
     seed: int = SEED,
     block_rounds: int = BLOCK_ROUNDS,
     part_of: tuple[int, int] | None = None,
+    commit: str | None = None,
+    window: tuple[int, int] | None = None,
+    block_s: int | None = BLOCK_S,
 ) -> dict[str, Any]:
-    infos, blocks = load_blocks(paths, block_rounds)
+    infos, blocks = load_blocks(paths, block_rounds, commit, window, block_s)
     if part_of is not None:
         blocks = part(blocks, *part_of)
     return {
@@ -324,10 +352,134 @@ def score_variants(
         "reps": reps,
         "seed": seed,
         "block_rounds": block_rounds,
+        "block_s": infos[0]["round_s"] * block_rounds,
         "part": list(part_of) if part_of is not None else None,
+        "commit": commit,
+        "window": list(window) if window is not None else None,
         "inputs": [{k: v for k, v in i.items() if k != "config"} for i in infos],
         "sessions": len(infos),
         "blocks": len(blocks),
         "hours": sum(b.hours for b in blocks),
         **family_stats(blocks, reps, seed),
     }
+
+
+# ---- how the bands are set (development data only) -----------------------------------------------
+BAND_KEYS = {"P": PRIMARY, "F": "fill_ratio"}  # claim prefix -> the statistic it bounds
+BAND_STEP = 0.01  # bounds are rounded outward to this (bps, or a ratio)
+VOID_MIN_HOURS = 24.0
+WIDENED = ", widened to the development interval"
+BAND_LOG = frozenset({"fill_ratio"})  # statistics whose band rules run on the logarithm
+
+
+def _outward(lo: float, hi: float, step: float) -> tuple[float, float]:
+    # 1e-9: a bound that is a whole number of steps but for float error stays where it is
+    return (
+        round(math.floor(lo / step + 1e-9) * step, 10),
+        round(math.ceil(hi / step - 1e-9) * step, 10),
+    )
+
+
+def band(
+    vals: Sequence[float],
+    within: Sequence[float] | None = None,
+    step: float = BAND_STEP,
+    log: bool = False,
+) -> tuple[float, float, str]:
+    """(lo, hi, rule) from one statistic's values on the parts of the development data.
+
+    Rule A (one sign, one size): every value has the same sign and the smallest magnitude is
+    at least a quarter of the largest: from half the smallest magnitude to twice the largest,
+    with that sign. Rule B (anything else): from the smallest value minus the range of the
+    values to the largest plus that range. Both rounded outward to ``step``.
+
+    ``within`` is the statistic's 95% interval on all the development data. No band is
+    narrower than it: three parts that agree by chance would otherwise give a band finer than
+    the data can measure. A band that had to grow says so in its rule name.
+
+    ``log``: the rules are applied to the logarithms of the values (which must be positive) and
+    the bounds taken back, for a ratio: "one sign" is then one side of 1, "half" and "twice"
+    are of the distance from 1 in logarithms, and the range is a factor."""
+    if log:
+        vals = [math.log(v) for v in vals]
+    lo, hi = min(vals), max(vals)
+    mags = [abs(v) for v in vals]
+    if (lo > 0 or hi < 0) and min(mags) >= 0.25 * max(mags):
+        a, b = 0.5 * min(mags), 2 * max(mags)
+        lo_b, hi_b, rule = (a, b, "A") if lo > 0 else (-b, -a, "A")
+    else:
+        lo_b, hi_b, rule = lo - (hi - lo), hi + (hi - lo), "B"
+    if log:
+        lo_b, hi_b = math.exp(lo_b), math.exp(hi_b)
+    lo_r, hi_r = _outward(lo_b, hi_b, step)
+    if within is not None:
+        lo_w, hi_w = _outward(within[0], within[1], step)
+        if lo_w < lo_r or hi_w > hi_r:
+            return min(lo_r, lo_w), max(hi_r, hi_w), rule + WIDENED
+    return lo_r, hi_r, rule
+
+
+def bands_from_parts(parts: Sequence[dict[str, Any]], whole: dict[str, Any]) -> dict[str, Any]:
+    """The bands file: for every variant and pair, a band on the primary statistic and one on
+    the fill ratio, each from that statistic's values in the given ``score-variants`` outputs
+    (the parts of the development data), and never narrower than its 95% interval in
+    ``whole`` (the output for all the development data). The fill ratio's rules run on its
+    logarithm. A statistic with no value in a part, or no interval on the whole, gets no band,
+    and neither does a fill ratio that is zero in a part."""
+    claims = []
+    for v in FAMILY:
+        for pair in PAIRS:
+            for prefix, key in BAND_KEYS.items():
+                vals = [p["variants"][v][pair][key] for p in parts]
+                within = whole["variants"][v][pair]["ci95"][key]
+                if any(x is None for x in vals) or within is None:
+                    continue
+                if key in BAND_LOG and min(vals) <= 0:
+                    continue  # a part in which the variant did not trade: no ratio to take a logarithm of
+                lo, hi, rule = band(vals, within, log=key in BAND_LOG)
+                if lo == hi:
+                    # three equal values: the variant never differed from its base, a band of
+                    # no width would fail on any difference at all
+                    raise ValueError(f"{v} on {pair}: {key} is {vals[0]} in every part, no band can be set")
+                kind = "primary" if key == PRIMARY else "secondary"
+                claims.append(
+                    {
+                        "id": f"{prefix}-{v}-{pair}",
+                        "note": f"{kind}, rule {rule}" + (" (on the logarithm)" if key in BAND_LOG else ""),
+                        "source": "variants",
+                        "path": f"variants/{v}/{pair}/{key}",
+                        "lo": lo,
+                        "hi": hi,
+                    }
+                )
+    return {"version": VERSION, "claims": claims}
+
+
+def void_bands() -> dict[str, Any]:
+    """The void rule as a bands file: every variant on every pair needs ``VOID_MIN_HOURS`` of
+    blocks that have it and its base (claims ``V-``), and a p-value, which exists only if both
+    agents traded (claims ``D-``; a p-value is never below zero, so the claim asks only that
+    there is one)."""
+    hours = [
+        {
+            "id": f"V-{v}-{pair}",
+            "note": f"void rule: at least {VOID_MIN_HOURS:g} h of blocks with the variant and its base",
+            "source": "variants",
+            "path": f"variants/{v}/{pair}/hours",
+            "lo": VOID_MIN_HOURS,
+        }
+        for v in FAMILY
+        for pair in PAIRS
+    ]
+    data = [
+        {
+            "id": f"D-{v}-{pair}",
+            "note": "void rule: the comparison has a p-value (both agents traded)",
+            "source": "variants",
+            "path": f"variants/{v}/{pair}/p",
+            "lo": 0.0,
+        }
+        for v in FAMILY
+        for pair in PAIRS
+    ]
+    return {"version": f"{VERSION}-void", "claims": hours + data}
