@@ -3124,6 +3124,32 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "round(math.ceil(hi / step - 1e-9) * step, 10)",
         "round(math.ceil(hi / step) * step, 10)",
     ),
+    (
+        "variants: a blocked join does not start the requote clock",
+        E,
+        """            a.last_action[side] = ts
+            if a.max_ahead is not None and self.book.level_qty(side, q.px) > a.max_ahead:
+                a.stats["queue_too_long"] += 1  # the old order is gone, no new one joins
+                continue
+            a.submit(ts, side, q)""",
+        """            if a.max_ahead is not None and self.book.level_qty(side, q.px) > a.max_ahead:
+                a.stats["queue_too_long"] += 1  # the old order is gone, no new one joins
+                continue
+            a.last_action[side] = ts
+            a.submit(ts, side, q)""",
+    ),
+    (
+        "requote clock never starts at a placement",
+        E,
+        "                a.cancel(ts, side)\n            a.last_action[side] = ts\n            if a.max_ahead",
+        "                a.cancel(ts, side)\n            if a.max_ahead",
+    ),
+    (
+        "no wait between two actions on a side",
+        E,
+        "if ts - a.last_action[side] < a.min_requote_us:",
+        "if False:",
+    ),
 ]
 
 

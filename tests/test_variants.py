@@ -13,7 +13,7 @@ import pytest
 from market_maker import main, variants
 from market_maker.config import VARIANTS, Config, make_agents, make_fair, make_strategy, variants_config
 from market_maker.engine import Agent, PairEngine
-from market_maker.events import QTY_SCALE, Add, Side, Snapshot
+from market_maker.events import QTY_SCALE, Add, Change, Side, Snapshot
 from market_maker.ledger import Ledger
 from market_maker.offline import check_offline_bands, grade_offline
 from market_maker.queue import MODELS
@@ -163,6 +163,28 @@ def test_queue_filter_joins_only_a_short_queue_and_keeps_its_place() -> None:
     eng.on_event(Add(2_000_000, 3, Side.BID, 9000, 5))
     assert plain.live[Side.BID] is not None and plain.live[Side.ASK] is not None
     assert plain.stats["queue_too_long"] == 0
+
+
+def test_requote_clock_runs_from_a_placement_and_from_a_blocked_join() -> None:
+    # (added after the tag phase2-variants-1; it pins what the tagged engine does)
+    a = naive_agent(max_ahead=100)
+    eng = book_engine(a, bid_qty=100, ask_qty=101)
+    t = 2_000_000
+    eng.on_event(Add(t, 3, Side.BID, 9000, 5))  # the timer: the bid joins, the ask queue is too long
+    bid = a.live[Side.BID]
+    assert bid is not None and a.live[Side.ASK] is None and a.stats["queue_too_long"] == 1
+    eng.on_event(Change(t + 40_000, 2, Side.ASK, 10010, 50))  # the ask queue shortens to 50
+    assert a.live[Side.ASK] is None  # no requote without a new touch, a fill or the timer
+    # 50 ms after: a better bid moves the touch, so the agent looks again. Both sides are still
+    # inside the 100 ms since their last action: the bid stays, and the blocked join counts as one
+    eng.on_event(Add(t + 50_000, 4, Side.BID, 10001, 5))
+    assert a.live[Side.BID] is bid and bid.px == 10000 and a.stats["cancels"] == 0
+    assert a.live[Side.ASK] is None and a.stats["submitted"] == 1 and a.stats["queue_too_long"] == 1
+    # 150 ms after: past the 100 ms on both sides
+    eng.on_event(Add(t + 150_000, 5, Side.BID, 10002, 5))
+    moved, ask = a.live[Side.BID], a.live[Side.ASK]
+    assert moved is not None and moved.px == 10002 and a.stats["cancels"] == 1
+    assert ask is not None and ask.px == 10010 and a.stats["submitted"] == 3
 
 
 def test_no_order_before_quote_from() -> None:

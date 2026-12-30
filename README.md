@@ -124,7 +124,8 @@ in [`prereg/phase2-1.md`](prereg/phase2-1.md), to be scored once on rows recorde
 fewer than 24 hours of such rows (432,000 test windows) or has no `eval-seq` output.
 
 **Six variants on the same held-out recording**
-([`prereg/phase2-variants.md`](prereg/phase2-variants.md), tag `phase2-variants-1`, D-22),
+([`prereg/phase2-variants.md`](prereg/phase2-variants.md), tag `phase2-variants-1` pushed
+2026-12-30 15:48 UTC, D-22),
 frozen before that window opened so that phase 2 does not rest on one number. Each is a
 paper agent under the exact queue model with one thing changed from a base agent that runs
 beside it, replayed offline on the recording made in the window:
@@ -145,7 +146,10 @@ whatever they show, the void ones included; anything else looked at on that reco
 hoc and will be labelled so. A rejection means better or worse per dollar traded than the
 base, not more dollars earned: most variants trade less than their base, and "earns more"
 needs the USD-per-hour interval clear of zero (addendum 1). The same test on four-hour blocks
-is reported beside each verdict and decides nothing. A replay is not a forward test, and forward-1 runs none of these
+is reported beside each verdict and decides nothing. The tag was pushed after the verifier had read
+the scorer and the bands and before its clearance; one test (the requote clock after a join the
+queue filter blocks) and three mutants were added after the tag and pin what the tagged code
+does, which is unchanged. A replay is not a forward test, and forward-1 runs none of these
 agents.
 
 Raw data for it is recorded on one laptop only (never
@@ -185,8 +189,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 642 rules in a copy of
-  HEAD; the test suite fails for all 642. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 645 rules in a copy of
+  HEAD; the test suite fails for all 645. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -223,7 +227,7 @@ work; it applies the same question to a live crypto venue whose public feed is o
   rows by their own time (each range's bounds, every range used, segments kept apart across
   files, files made with other features, rows out of time order) and the offline grader (inclusive
   bounds, a missing source, path, null or non-finite value, every way its bands file can be
-  malformed, and the pin check and named inputs of `grade-offline`). 136 are the phase 2
+  malformed, and the pin check and named inputs of `grade-offline`). 137 are the phase 2
   variants' rules: each variant's one change and that a session runs none of them, the replay
   window (no order before its start, no record at or after its end), the blocks (differences
   of round lines, the final line, a quiet agent, a whole session only, files that overlap or
