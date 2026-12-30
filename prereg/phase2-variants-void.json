@@ -1,0 +1,173 @@
+{
+ "version": "phase2-variants-1-void",
+ "claims": [
+  {
+   "id": "V-wide-btcusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/wide/btcusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-wide-ethusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/wide/ethusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-skew-btcusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/skew/btcusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-skew-ethusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/skew/ethusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-inv2-btcusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/inv2/btcusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-inv2-ethusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/inv2/ethusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-calm-btcusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/calm/btcusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-calm-ethusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/calm/ethusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-linear-btcusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/linear/btcusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-linear-ethusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/linear/ethusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-front-btcusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/front/btcusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "V-front-ethusd",
+   "note": "void rule: at least 24 h of blocks with the variant and its base",
+   "source": "variants",
+   "path": "variants/front/ethusd/hours",
+   "lo": 24.0
+  },
+  {
+   "id": "D-wide-btcusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/wide/btcusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-wide-ethusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/wide/ethusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-skew-btcusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/skew/btcusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-skew-ethusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/skew/ethusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-inv2-btcusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/inv2/btcusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-inv2-ethusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/inv2/ethusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-calm-btcusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/calm/btcusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-calm-ethusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/calm/ethusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-linear-btcusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/linear/btcusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-linear-ethusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/linear/ethusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-front-btcusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/front/btcusd/p",
+   "lo": 0.0
+  },
+  {
+   "id": "D-front-ethusd",
+   "note": "void rule: the comparison has a p-value (both agents traded)",
+   "source": "variants",
+   "path": "variants/front/ethusd/p",
+   "lo": 0.0
+  }
+ ]
+}

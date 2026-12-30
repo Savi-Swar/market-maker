@@ -5,8 +5,9 @@ Fills are simulated from exact queue position on an order-level (L3) feed (where
 differs from the true fills is under Limits), and every paper dollar is attributed to its source. No real orders are ever sent.
 
 **Status (2026-12-30):** forward test 1 is running (window to 2027-01-15, code at tag
-`forward-1`); the phase 2 prediction is frozen (tag `phase2-1`) and is scored after
-2027-01-29. No scored results yet.
+`forward-1`); the phase 2 prediction is frozen (tag `phase2-1`), with a family of six variants
+frozen beside it (tag `phase2-variants-1`); both are scored after 2027-01-29. No scored results
+yet.
 
 ## Problem
 
@@ -120,7 +121,36 @@ folds (by 0.0006 to 0.0068 in R²), mixed at 10 s (-0.0101, -0.0021, +0.0018) an
 models (ridge on all of it, sequence model on its first 80% by time) and their bands are frozen
 in [`prereg/phase2-1.md`](prereg/phase2-1.md), to be scored once on rows recorded from
 31 December 2026 00:00 UTC to 29 January 2027 00:00 UTC. Phase 2 is void if either pair has
-fewer than 24 hours of such rows (432,000 test windows).
+fewer than 24 hours of such rows (432,000 test windows) or has no `eval-seq` output.
+
+**Six variants on the same held-out recording**
+([`prereg/phase2-variants.md`](prereg/phase2-variants.md), tag `phase2-variants-1` pushed
+2026-12-30 15:48 UTC, D-22),
+frozen before that window opened so that phase 2 does not rest on one number. Each is a
+paper agent under the exact queue model with one thing changed from a base agent that runs
+beside it, replayed offline on the recording made in the window:
+
+| agent | base | the one change |
+| --- | --- | --- |
+| `as:wide/l3` | `as/l3` | k = 0.75 instead of 1.5: a fixed spread of 2.58 bps instead of 1.31 |
+| `as:skew/l3` | `as/l3` | three times the inventory skew |
+| `as:inv2/l3` | `as/l3` | inventory cap of 2 lots instead of 5 |
+| `as:calm/l3` | `as/l3` | in high volatility, quote only the side that brings the inventory back toward zero |
+| `as:linear/l3` | `as/l3` | the ridge's 10 s forecast as fair value |
+| `naive:front/l3` | `naive/l3` | join the touch only when the queue there is short |
+
+Each is compared with its base on both pairs by pre-fee P&L per traded dollar, with a block
+bootstrap over one-hour blocks and Holm's correction over the twelve comparisons.
+`prereg/phase2-1.md` stays the primary result. All twelve verdicts will be listed here
+whatever they show, the void ones included; anything else looked at on that recording is post
+hoc and will be labelled so. A rejection means better or worse per dollar traded than the
+base, not more dollars earned: most variants trade less than their base, and "earns more"
+needs the USD-per-hour interval clear of zero (addendum 1). The same test on four-hour blocks
+is reported beside each verdict and decides nothing. The tag was pushed after the verifier had read
+the scorer and the bands and before its clearance; one test (the requote clock after a join the
+queue filter blocks) and three mutants were added after the tag and pin what the tagged code
+does, which is unchanged. A replay is not a forward test, and forward-1 runs none of these
+agents.
 
 Raw data for it is recorded on one laptop only (never
 published, see D-2) in a compact container, `compact.py`: 8.3 bytes per message on average in the first
@@ -159,8 +189,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 506 rules in a copy of
-  HEAD; the test suite fails for all 506. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 645 rules in a copy of
+  HEAD; the test suite fails for all 645. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -197,7 +227,16 @@ work; it applies the same question to a live crypto venue whose public feed is o
   rows by their own time (each range's bounds, every range used, segments kept apart across
   files, files made with other features, rows out of time order) and the offline grader (inclusive
   bounds, a missing source, path, null or non-finite value, every way its bands file can be
-  malformed, and the pin check and named inputs of `grade-offline`). Reviewers wrote many of them. 121 are reviewers' hand mutants
+  malformed, and the pin check and named inputs of `grade-offline`). 139 came with the phase 2
+  variants: each variant's one change and that a session runs none of them, the replay
+  window (no order before its start, no record at or after its end), the blocks (differences
+  of round lines, the final line, a quiet agent, a whole session only, files that overlap or
+  differ in commit, configuration, model files or window, a named commit, window and block
+  length), the p-value, Holm's adjustment and its family size, and
+  the two band rules with their outward rounding, the floor at the development interval,
+  the fill ratio's rules on its logarithm, the two void claims, the held-out run's fixed
+  settings and its protocol claims, the four-hour sensitivity and the block autocorrelation, and the engine's wait between two
+  actions on a side. Reviewers wrote many of them. 121 are reviewers' hand mutants
   as written: 50 on the phase 2 and recorder rules (the verifier's second read of PR 3, 27 of
   which had survived my tests), 58 on the sequence model (PR 4, from a list of 62 of which 33
   had survived), 12 on the scorer's comparison with L3 truth (Verifier 2, PR 5, from a list of

@@ -14,6 +14,9 @@ data/
 logs/
 *.zst
 *.jsonl.gz
+# ... except the phase 2 variants' development replays: aggregate session files (no prices,
+# ids or levels), gzipped only to stay small
+!results/phase2-variants-pilot/replay/*.jsonl.gz
 raw*.jsonl
 scratch/
 
