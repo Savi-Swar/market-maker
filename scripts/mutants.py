@@ -2751,8 +2751,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "variants bands: a missing part value banded",
         VR,
-        "if any(x is None for x in vals) or within is None:",
-        "if within is None:",
+        "if any(x is None for x in vals) or within is None or None in within:",
+        "if within is None or None in within:",
     ),
     ("variants bands: void under 24 hours", VR, "VOID_MIN_HOURS = 24.0", "VOID_MIN_HOURS = 23.0"),
     (
@@ -2849,7 +2849,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "variants bands: no band for a statistic with no interval",
         VR,
-        "if any(x is None for x in vals) or within is None:",
+        "if any(x is None for x in vals) or within is None or None in within:",
         "if any(x is None for x in vals):",
     ),
     (
@@ -3087,6 +3087,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         CL,
         'f"refs/tags/{tag}^{{commit}}"',
         'f"refs/tags/{tag}"',
+    ),
+    (
+        "variants bands: an interval of two missing ends reaches the rule",
+        VR,
+        "or within is None or None in within:",
+        "or within is None:",
+    ),
+    (
+        "variants bands: a missing interval is searched",
+        VR,
+        "or within is None or None in within:",
+        "or None in within:",
     ),
 ]
 

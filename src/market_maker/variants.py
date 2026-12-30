@@ -497,7 +497,7 @@ def bands_from_parts(parts: Sequence[dict[str, Any]], whole: dict[str, Any]) -> 
             for prefix, key in BAND_KEYS.items():
                 vals = [p["variants"][v][pair][key] for p in parts]
                 within = whole["variants"][v][pair]["ci95"][key]
-                if any(x is None for x in vals) or within is None:
+                if any(x is None for x in vals) or within is None or None in within:
                     continue
                 if key in BAND_LOG and min(vals) <= 0:
                     continue  # a part in which the variant did not trade: no ratio to take a logarithm of

@@ -1,7 +1,7 @@
 """The frozen text of ``prereg/phase2-variants.md``, written from the development outputs so that no
 number in it is typed by hand.
 
-Usage: ``uv run python scripts/variant_prereg.py`` (prints the text and addendum 1). A test
+Usage: ``uv run python scripts/variant_prereg.py`` (prints the text and its addenda). A test
 holds the pushed file to this text as its first bytes; a later addendum is a new function here
 or is appended to the file by hand, never an edit of what is above it.
 """
@@ -444,5 +444,46 @@ one span differ in bytes: the `sha256` names the file that was scored, not the s
 """
 
 
+ADDENDUM_2_WRITTEN = "30 December 2026, 15:19 UTC"
+
+
+def addendum_2() -> str:
+    """Appended after the verifier's interim read of the first pushed head; words only."""
+    return f"""
+## Addendum 2 ({ADDENDUM_2_WRITTEN}): before the tag, before any held-out data
+
+Written after the verifier's interim read. It makes five things in addendum 1 exact and adds
+no number. Nothing above is edited; where this addendum and the text above differ, this
+addendum holds.
+
+1. **The word "helps" is withdrawn.** The Reading paragraph says a variant "helps" if its
+   primary statistic is positive and its comparison is rejected. That sentence is replaced
+   by: a rejected comparison with a positive primary statistic is reported as "lost less (or
+   kept more) per dollar traded than its base", and one with a negative primary statistic as
+   "lost more (or kept less) per dollar traded". No wider word is used. The README row of
+   every comparison prints the USD-per-hour difference with its 95% interval beside the
+   primary statistic, and a claim in dollars needs that interval clear of zero. While a base
+   loses money, trading less raises the USD-per-hour difference by itself, and the row says so
+   through the fill ratio beside it.
+2. **Repeats and code changes.** A span is left out (addendum 1, point 3) only for a reason
+   in the data or the store. A replay or a scoring run that was interrupted, or was typed
+   otherwise than as frozen, is repeated unchanged at the tagged commit, and every repeat is
+   recorded in the outcome with its reason. Any change to the code after the tag makes the
+   whole result post hoc: the outcome then says so in its first line, for all twelve
+   comparisons.
+3. **Block length.** The one-hour verdicts are the verdicts. Every comparison whose
+   Holm verdict differs between one-hour and four-hour blocks, in either direction, is marked
+   "sensitive to block length" in the outcome and in the README row.
+4. **Holm and the void rule.** The Holm adjustment is taken over the p-values of all twelve
+   comparisons. Every replay runs every agent on both pairs, so the hours are the same for all
+   twelve and the 24-hour claim is all or none: if it fails, all twelve are void and no Holm
+   verdict is published. A comparison void by the second claim has no p-value, counts in the
+   twelve and is never rejected.
+5. **Settings in the published check.** The replicates (10,000), the seed (20261230) and the
+   block (six rounds of 600 s, 3,600 s) are read from `variants.json` and graded by
+   `prereg/phase2-variants-protocol.json`; they are part of the published check.
+"""
+
+
 if __name__ == "__main__":
-    print(text() + addendum_1(), end="")
+    print(text() + addendum_1() + addendum_2(), end="")

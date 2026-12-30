@@ -899,14 +899,16 @@ def test_bands_file_from_parts_and_void_file() -> None:
     assert by_id["P-skew-btcusd"]["note"] == "primary, rule A"
     # a statistic with no value in one part, or no interval on the whole, gets no band
     parts[1]["variants"]["calm"]["ethusd"][PRIMARY] = None
-    whole["variants"]["inv2"]["btcusd"]["ci95"]["fill_ratio"] = None
+    whole["variants"]["inv2"]["btcusd"]["ci95"]["fill_ratio"] = [None, None]  # as the scorer writes it
+    whole["variants"]["inv2"]["ethusd"]["ci95"]["fill_ratio"] = None
     ids = {c["id"] for c in bands_from_parts(parts, whole)["claims"]}
     assert "P-calm-ethusd" not in ids and "F-calm-ethusd" in ids
-    assert "F-inv2-btcusd" not in ids and "P-inv2-btcusd" in ids and len(ids) == 22
+    assert "F-inv2-btcusd" not in ids and "P-inv2-btcusd" in ids and len(ids) == 21
+    assert "F-inv2-ethusd" not in ids and "P-inv2-ethusd" in ids
     # ... and so does a fill ratio that is zero in a part (the variant did not trade in it)
     parts[2]["variants"]["front"]["ethusd"]["fill_ratio"] = 0.0
     ids = {c["id"] for c in bands_from_parts(parts, whole)["claims"]}
-    assert "F-front-ethusd" not in ids and "P-front-ethusd" in ids and len(ids) == 21
+    assert "F-front-ethusd" not in ids and "P-front-ethusd" in ids and len(ids) == 20
     void = void_bands()
     check_offline_bands(void)
     assert VOID_MIN_HOURS == 24.0 and void["version"] == "phase2-variants-1-void"
@@ -1003,5 +1005,7 @@ def test_the_prediction_text_is_written_from_the_development_outputs() -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     pushed = (ROOT / "prereg/phase2-variants.md").read_text()
-    assert pushed.startswith(mod.text() + mod.addendum_1())  # later addenda may follow these bytes
+    frozen = mod.text() + mod.addendum_1() + mod.addendum_2()
+    assert pushed.startswith(frozen)  # later addenda may follow these bytes
+    assert mod.addendum_2().startswith("\n## Addendum 2 (30 December 2026, ")
     assert mod.addendum_1().startswith("\n## Addendum 1 (30 December 2026, ")
