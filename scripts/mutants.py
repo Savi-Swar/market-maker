@@ -3100,6 +3100,30 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "or within is None or None in within:",
         "or None in within:",
     ),
+    (
+        "variants: a round line at from_us may carry trades",
+        VR,
+        'if int(line["r"]) <= start and any(',
+        'if int(line["r"]) < start and any(',
+    ),
+    (
+        "variants: a block ending at from_us counted",
+        VR,
+        "        if r <= start:\n            continue",
+        "        if r < start:\n            continue",
+    ),
+    (
+        "variants bands: no float slack under a lower bound on the grid",
+        VR,
+        "round(math.floor(lo / step + 1e-9) * step, 10)",
+        "round(math.floor(lo / step) * step, 10)",
+    ),
+    (
+        "variants bands: no float slack over an upper bound on the grid",
+        VR,
+        "round(math.ceil(hi / step - 1e-9) * step, 10)",
+        "round(math.ceil(hi / step) * step, 10)",
+    ),
 ]
 
 

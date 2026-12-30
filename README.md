@@ -185,8 +185,8 @@ work; it applies the same question to a live crypto venue whose public feed is o
     where no venue decision changes and has the sequence wrong in 48 of the other 106. Its
     total is wrong in 10 cases, 332 lots of error against 672 or more for every other model.
   These counts are pinned by `test_truth_counts_match_readme`.
-- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 638 rules in a copy of
-  HEAD; the test suite fails for all 638. 49 are fill and feed rules (queue ahead, cancel
+- **Each rule is load-bearing.** `scripts/mutants.py` breaks each of 642 rules in a copy of
+  HEAD; the test suite fails for all 642. 49 are fill and feed rules (queue ahead, cancel
   timing, dedup, crossing, order types, evidence of execution, what a level feed shows,
   re-priced orders, credit cap, remainder, feed gap, latency, fill marking, each L2 model's
   own rule, each named agent's settings, the book check's wait, its counts and each of its
@@ -223,7 +223,7 @@ work; it applies the same question to a live crypto venue whose public feed is o
   rows by their own time (each range's bounds, every range used, segments kept apart across
   files, files made with other features, rows out of time order) and the offline grader (inclusive
   bounds, a missing source, path, null or non-finite value, every way its bands file can be
-  malformed, and the pin check and named inputs of `grade-offline`). 132 are the phase 2
+  malformed, and the pin check and named inputs of `grade-offline`). 136 are the phase 2
   variants' rules: each variant's one change and that a session runs none of them, the replay
   window (no order before its start, no record at or after its end), the blocks (differences
   of round lines, the final line, a quiet agent, a whole session only, files that overlap or

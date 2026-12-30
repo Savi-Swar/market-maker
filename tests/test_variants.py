@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from market_maker import main
+from market_maker import main, variants
 from market_maker.config import VARIANTS, Config, make_agents, make_fair, make_strategy, variants_config
 from market_maker.engine import Agent, PairEngine
 from market_maker.events import QTY_SCALE, Add, Side, Snapshot
@@ -379,6 +379,14 @@ def test_blocks_start_at_from_us(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="before from_us"):
             session_blocks(write_session(tmp_path / "b.jsonl", T0, bad, from_us=start), rounds)
     assert len(session_blocks(write_session(tmp_path / "b.jsonl", T0, bad, from_us=at[0] - 1), 1)[1]) == 2
+    # a round line stamped exactly at from_us is not inside the window: trades on it are refused
+    with pytest.raises(ValueError, match="before from_us"):
+        session_blocks(write_session(tmp_path / "e.jsonl", T0, bad, from_us=at[0]), 1)
+    # and with no trades on it, it ends no block (a block of zero hours would change every draw)
+    quiet = [(at[0], zero), (at[1], cum(1)), (at[2], cum(2)), (at[3], cum(3))]
+    info, blocks = session_blocks(write_session(tmp_path / "q.jsonl", T0, quiet, from_us=at[0]), 1)
+    assert len(blocks) == 2 and info["blocks"] == 2 and info["start_us"] == at[0]
+    assert [b.hours for b in blocks] == pytest.approx([1 / 6, 2 / 6])  # the last takes the final line
 
 
 def test_only_a_whole_session_is_scored(tmp_path: Path) -> None:
@@ -825,6 +833,12 @@ def test_replay_score_grade_end_to_end(
 # ---- how the bands are set ----------------------------------------------------------------------
 def test_band_rules_by_hand() -> None:
     assert band([0.5, 0.8, 1.0]) == (0.25, 2.0, "A")  # half the smallest to twice the largest
+    # a bound that is a whole number of steps stays where it is, whatever the division's float error
+    assert 0.29 / 0.01 < 29 and 0.07 / 0.01 > 7 and 0.28 / 0.01 > 28
+    assert variants._outward(0.29, 0.5, 0.01) == (0.29, 0.5)
+    assert variants._outward(0.01, 0.07, 0.01) == (0.01, 0.07)
+    assert variants._outward(0.1, 0.28, 0.01) == (0.1, 0.28)
+    assert variants._outward(0.291, 0.279, 0.01) == (0.29, 0.28)  # and still outward off the grid
     assert band([-0.5, -0.8, -1.0]) == (-2.0, -0.25, "A")
     assert band([1.0, 0.25, 0.8]) == (0.12, 2.0, "A")  # exactly a quarter of the largest: still A
     assert band([0.24, 0.8, 1.0]) == (-0.52, 1.76, "B")  # under a quarter: the range (0.76) either side
