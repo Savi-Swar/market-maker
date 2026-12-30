@@ -127,7 +127,7 @@ published, see D-2) in a compact container, `compact.py`: 8.3 bytes per message 
 2.1-hour span (28.8 MB for 3,475,711 messages). Every message is checked to decode back to the original (same
 keys in the same order, same values and number types; whitespace is not kept) before it is
 accepted, and is stored as received if it does not, or if a key is written twice. A bare
-number may read back spelled differently: 471 of 45,585 messages (1.0%) in one 150-second
+number may read back spelled differently: 471 of 45,585 messages (1.04%) in one 150-second
 live recording carry a small amount that comes back in exponent form; the value, and the amount as text, are kept. Checked on
 real data: 156,442 of 156,442 lines of a 6-minute recording round-trip (with keys sorted,
 before the key-order check existed), and 39,795 of 39,795 order and trade messages of a
