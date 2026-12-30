@@ -1,10 +1,12 @@
 # market-maker
 
 A paper market maker on a live public crypto order book, built to measure, not to make money.
-Fills are simulated exactly from queue position on an order-level (L3) feed, and every paper
-dollar is attributed to its source. No real orders are ever sent.
+Fills are simulated from exact queue position on an order-level (L3) feed (where that still
+differs from the true fills is under Limits), and every paper dollar is attributed to its source. No real orders are ever sent.
 
-**Status (2026-12-24):** plumbing built and tested; pilot pending; no scored results yet.
+**Status (2026-12-30):** forward test 1 is running (window to 2027-01-15, code at tag
+`forward-1`); the phase 2 prediction is frozen (tag `phase2-1`) and is scored after
+2027-01-29. No scored results yet.
 
 ## Problem
 
@@ -19,7 +21,7 @@ with a guess about queue position. Two questions get skipped:
    (back of queue from L2 size, fill on touch, pro-rata) can each move the answer by more than
    the strategy's edge.
 
-This project answers both on live data, with a pre-registered forward test. A losing market
+This project is built to answer both on live data, with a pre-registered forward test. A losing market
 maker with a clean adverse-selection breakdown is a valid result.
 
 ## Approach
@@ -61,54 +63,72 @@ maker with a clean adverse-selection breakdown is a valid result.
   adverse selection at 1 s, 10 s and 60 s, inventory, pre-fee P&L) as a difference in bps of
   each agent's own notional, all with session bootstrap intervals (`score.py`, `vs_l3`).
 - **Forward test.** Prediction bands frozen and pushed before any scored data, a verifier pass
-  on the scorer, a pin tag, then 2 to 4 weeks of live sessions scored once. The prediction is
+  on the scorer, a pin tag, then 21 days of live sessions scored once. The prediction is
   [`prereg/forward-1.md`](prereg/forward-1.md) (101 bands, 21 days, code at tag `forward-1`).
-  The bands test sign and order of magnitude, not precision: each edge is a factor of 2 to 4
-  beyond the most extreme pilot value. 4 of them restate others (after fees = before fees minus
+  The bands test sign and order of magnitude, not precision. Each band comes from three pilot
+  sessions by one rule per kind of number: a quantity of one sign spans half the smallest to
+  twice the largest pilot magnitude; inventory, whose sign follows the price drift, is the
+  pilot range widened by 1 bps each way; fills per hour span a quarter of the smallest to four
+  times the largest pilot value, rounded outward to 5; and the feed bands are operating limits,
+  not pilot values. 4 of them restate others (after fees = before fees minus
   30 bps) and 1 is an accounting check, so a result is read claim group by claim group, not as
   a count of passes.
 
-### Phase 2 (planned): a learned short-horizon fair value
+### Phase 2: a learned short-horizon fair value
 
 The same recorded L3 feed trains a model of mid-price moves over 1 s, 10 s and 60 s from book
 and order-flow features (order-flow imbalance, queue depletion, trade signs). A linear or
-logistic baseline is compared with one small sequence model (DeepLOB-style CNN/LSTM or a small
-transformer), on a strict time split with no leakage across it; training uses the development
+logistic baseline is compared with one small sequence model (a convolution + GRU), on a strict time split with no leakage across it; training uses the development
 window only. The measured question: plugged into the same quoting strategy as its fair value,
-does the model cut the adverse-selection component against the plain mid or the microprice? It
-is scored in the same forward test with its own frozen prediction. Reported: out-of-sample
-accuracy or R² with error bars, the adverse-selection change in USD per fill, and any decay over
-the weeks. Feature and model choices are Savi's (DECISIONS.md D-17 to D-21). Built so far:
+does the model cut the adverse-selection component against the plain mid or the microprice?
+That is tested in two steps, each with its own frozen prediction. The first,
+[`prereg/phase2-1.md`](prereg/phase2-1.md), scores the models' forecasts offline (out-of-sample
+R² against the ridge) on data recorded after the development window. The economic question
+(D-21: the adverse-selection change per fill, and any decay over the weeks) runs in a second
+forward test after forward-1's window ends; forward-1 runs no learned model. Feature and model
+choices are Savi's (DECISIONS.md D-17 to D-19 and D-21; D-20, the data split and leakage rules,
+is a measurement rule).
+
+Built so far:
 the causal feature and label builder (`features.py`, tested for causality by rewriting the
 future; a row whose label comes due while the book has no mid is dropped and counted), the
 ridge and logistic baselines on a purged time split (`ml.py`: the two sides never share a row,
 a gap under the longest horizon plus the longest window is refused, and a row trains a model
 only if its label is read by the end of the development window), and the plug-in
 (`fairvalue.py`): the Avellaneda-Stoikov control centred on the mid, on the microprice
-(`as:micro/l3`, in every session), on a fitted linear forecast (`as:linear/l3`) or on the
-sequence model's forecast (`as:seq/l3`), the last two once a model file exists. The sequence
+(`as:micro/l3`, in every forward-1 session), on a fitted linear forecast (`as:linear/l3`) or on
+the sequence model's forecast (`as:seq/l3`), the last two only with a model file (none in
+forward-1). The sequence
 model (`seqmodel.py`) is a small convolution + GRU over the last 10 s of feature samples,
 trained with PyTorch and run in sessions by a numpy forward pass that a test holds equal to
 PyTorch's. On synthetic rows whose label depends only on features 3 and 6 samples back it
-reaches R² above 0.6 where a ridge on the current row stays at 0; that shows the code can
+reaches R² above 0.6 where a ridge on the current row stays within 0.05 of 0; that shows the code can
 learn a sequence, and says nothing about the market. It is scored beside the same ridge the
 baseline command fits (a test on labels that are linear in the current row holds the two
 ridges equal, and within 0.005 of least squares in R²), on rows at least a gap after its last training
 row, where the gap also counts the model's own 10 s window; a features file made with other
-features or another config is refused. The online forecasts are computed by the same feature code that made the
-training rows, and tests check the two give identical features, windows and forecasts. On the 46.8 development hours
-(three folds split at UTC midnights) the ridge explains 2 to 5% of the variance of the 1 s mid
-move and 1 to 3% of the 10 s move, and nothing at 60 s; the sequence model is worse than the
-ridge on BTC/USD at every horizon and about level with it on ETH/USD at 1 s and 10 s. These
-are development numbers, not results: the final models (ridge on all of it, sequence model on its first 80%) and their bands are
-frozen in [`prereg/phase2-1.md`](prereg/phase2-1.md), to be scored once on data recorded after
-31 December 2026. Raw data for it is recorded on one laptop only (never
-published, see D-2) in a compact container, `compact.py`: about 8 bytes per order message
-against about 500 as JSON. Every message is checked to decode back to the original (same
+features or another config is refused. The online forecasts are computed by the same feature
+code that made the training rows, and tests check the two give identical features, windows and
+forecasts.
+
+On the 46.8 development hours (three folds split at UTC midnights, six fold values per number
+below) the ridge explains 2.27 to 4.75% of the variance of the 1 s mid move, 0.95 to 2.93% of
+the 10 s move, and nothing at 60 s (-0.02 to 0.16%). The sequence model is worse than the
+ridge on BTC/USD at every horizon. On ETH/USD it is ahead of the ridge at 1 s in all three
+folds (by 0.0006 to 0.0068 in R²), mixed at 10 s (-0.0101, -0.0021, +0.0018) and behind at
+60 s in all three (-0.0794 to -0.0241). These are development numbers, not results: the final
+models (ridge on all of it, sequence model on its first 80% by time) and their bands are frozen
+in [`prereg/phase2-1.md`](prereg/phase2-1.md), to be scored once on rows recorded from
+31 December 2026 00:00 UTC to 29 January 2027 00:00 UTC. Phase 2 is void if either pair has
+fewer than 24 hours of such rows (432,000 test windows).
+
+Raw data for it is recorded on one laptop only (never
+published, see D-2) in a compact container, `compact.py`: 8.3 bytes per message on average in the first
+2.1-hour span (28.8 MB for 3,475,711 messages). Every message is checked to decode back to the original (same
 keys in the same order, same values and number types; whitespace is not kept) before it is
 accepted, and is stored as received if it does not, or if a key is written twice. A bare
-number may read back spelled differently: about 1% of live messages carry a small amount
-that comes back in exponent form; the value, and the amount as text, are kept. Checked on
+number may read back spelled differently: 471 of 45,585 messages (1.04%) in one 150-second
+live recording carry a small amount that comes back in exponent form; the value, and the amount as text, are kept. Checked on
 real data: 156,442 of 156,442 lines of a 6-minute recording round-trip (with keys sorted,
 before the key-order check existed), and 39,795 of 39,795 order and trade messages of a
 90-second live run pass the key-order check added on 2026-12-25. Replaying the compact file
@@ -177,10 +197,13 @@ work; it applies the same question to a live crypto venue whose public feed is o
   rows by their own time (each range's bounds, every range used, segments kept apart across
   files, files made with other features, rows out of time order) and the offline grader (inclusive
   bounds, a missing source, path, null or non-finite value, every way its bands file can be
-  malformed, and the pin check and named inputs of `grade-offline`). 120 of the 506 came from the verifier's own hand mutants (50
-  on the phase 2 and recorder rules, 27 of which had survived my tests; 58 on the sequence
-  model, taken from a list of 62 of which 33 had survived; 12 on the scorer's comparison
-  with L3 truth, taken from a list of 13 of which 3 had survived, one of them equivalent).
+  malformed, and the pin check and named inputs of `grade-offline`). Reviewers wrote many of them. 121 are reviewers' hand mutants
+  as written: 50 on the phase 2 and recorder rules (the verifier's second read of PR 3, 27 of
+  which had survived my tests), 58 on the sequence model (PR 4, from a list of 62 of which 33
+  had survived), 12 on the scorer's comparison with L3 truth (Verifier 2, PR 5, from a list of
+  13 of which 3 had survived, one of them equivalent) and 1 on the store snapshot (Verifier 2,
+  PR 8). In PR 2, 69 of the 107 forward-test rules and 7 of the 35 feed fixes came from
+  Verifier 2's reads: its surviving mutants and the rules added for its items.
 - **Three feed facts found by replaying the first two recorded hours** (2026-12-24, local,
   not a result). Each now has a rule, tests and mutants.
   - *Prints arrive late.* Prints and order messages come on two channels. 1,613 of 5,540
@@ -200,13 +223,13 @@ work; it applies the same question to a live crypto venue whose public feed is o
     order (one run, development data): 3,515 to 3,461 on BTC/USD and 5,390 to 5,382 on
     ETH/USD for the touch-joining strategy; 656 to 573 and 1,043 to 915 for the
     Avellaneda-Stoikov one. Pro-rata on BTC/USD moved the other way (5,556 to 6,126).
-  - *Market orders.* 36 orders were market orders (subtypes 1 and 2), each created and
-    deleted inside one microsecond. A buy by value is created with size 0 at 999999999.00,
+  - *Market orders.* 36 orders were market orders (subtypes 1 and 2, and some of 20 and 24;
+    D-13), each created and deleted inside one microsecond. A buy by value is created with size 0 at 999999999.00,
     and its prints were capped by that size of 0 when its order lines came first: no fill
     for a paper ask it traded through. They are no longer capped.
   - *One message ended a session.* A market order's delete line carries its average
     execution price, with 8 decimals on a 2-decimal pair. The parser raised, and both pilot
-    sessions on hosted runners ended on the same message. A deleted order's price is never
+    sessions on hosted runners on 2026-12-24 ended on the same message. A deleted order's price is never
     used: it is rounded and counted. Any other message the parser refuses now resets its
     pair (gap, new snapshot) instead of ending the session, and is counted.
 - **Order types on real data** (one 6-minute recording, 2026-12-24, local, not a result). Of
@@ -229,14 +252,15 @@ work; it applies the same question to a live crypto venue whose public feed is o
     to 851, prints only 122 and 44. The counts above are the same two recordings through the
     fixed code in exchange-time order; the fixed code run in arrival order gives the old
     counts again, number for number.
-  - On these two recordings the change is small and has no fixed direction. BTC/USD, second
-    recording: back of queue, proportional, touch and trade-through went from 569, 577, 635,
+  - On these two recordings the change has no fixed direction: on BTC/USD in the second
+    recording four L2 models fell by under 2%, and pro-rata on BTC/USD rose 10.8% (first
+    recording) and 9.1% (second). BTC/USD, second recording: back of queue, proportional, touch and trade-through went from 569, 577, 635,
     561 to 566, 570, 625, 559; pro-rata rose (239 to 265 and 762 to 832 on BTC/USD); L3 went
     from 214 to 210 on one pair of one recording. Exact queue position without order types
     was read again too: 143 and 267 both ways on the first recording, 573 and 824 to 570 and
-    825 on the second. As a ratio to L3 the five L2 models went from 2.6-4.7 to 2.6-5.2
-    times (BTC/USD) and stayed at 6.8-7.9 times (ETH/USD) on the first recording, and from
-    2.6-3.6 to 2.7-4.0 and 8.1-8.3 to 8.1-8.4 on the second.
+    825 on the second. As a ratio to L3 (rounded down to 0.1) the five L2 models went from
+    2.6-4.6 to 2.6-5.1 times (BTC/USD) and from 6.7-7.8 to 6.7-7.9 times (ETH/USD) on the
+    first recording, and from 2.6-3.5 to 2.6-3.9 (BTC/USD) and stayed at 8.0-8.3 (ETH/USD) on the second.
   - Other recordings move differently, so none of this is a rule: on the 2.1 recorded hours
     proportional, touch and trade-through rose slightly on ETH/USD, and on a reviewer's 40
     minutes proportional rose on BTC/USD and pro-rata fell on ETH/USD.
@@ -297,12 +321,12 @@ delay histogram, book-check match rates). It never contains prices, order ids or
 - **Order types come from the feed's `order_subtype`.** The meanings of 4, 5 and 6 were read
   from excerpts of Bitstamp's WebSocket page and from the REST page's description of
   maker-or-cancel orders ("In case it would be, the order is cancelled"), and they match
-  what every such order did in the recording. Subtypes 1 and 2 are market orders (36 in the
-  first 2.1 recorded hours), handled by their price: 0 for a sell, 999999999.00 for a buy.
-  Other values are rare (8, 20 and 24: 6 orders in those hours) and are treated as plain
-  limit orders at the price they carry.
+  what every such order did in the recording. Market orders (subtypes 1 and 2, and some of 20
+  and 24; 36 in the first 2.1 recorded hours, D-13) are handled by their price and size, not
+  their subtype: a sell at 0 with its size, a buy at 999999999.00 with size 0. Any other order of a rare subtype (8, or 20
+  and 24 at an ordinary price) is treated as a plain limit order at the price it carries.
 - **Exchange-time order needs the print to arrive within 500 ms** of the order messages
-  around it. The latest seen was 168 ms; a later one is fed out of order and counted
+  around it. The latest seen in the first 2.1 recorded hours was 168 ms; a later one is fed out of order and counted
   (`reorder.late` in the session output). Inside one timestamp the models see the prints
   first; the venue's own order inside a microsecond is not known.
 - **A market buy by value has no known size.** It fills a paper ask only through its prints
