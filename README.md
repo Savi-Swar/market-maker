@@ -227,15 +227,16 @@ work; it applies the same question to a live crypto venue whose public feed is o
   rows by their own time (each range's bounds, every range used, segments kept apart across
   files, files made with other features, rows out of time order) and the offline grader (inclusive
   bounds, a missing source, path, null or non-finite value, every way its bands file can be
-  malformed, and the pin check and named inputs of `grade-offline`). 137 are the phase 2
-  variants' rules: each variant's one change and that a session runs none of them, the replay
+  malformed, and the pin check and named inputs of `grade-offline`). 139 came with the phase 2
+  variants: each variant's one change and that a session runs none of them, the replay
   window (no order before its start, no record at or after its end), the blocks (differences
   of round lines, the final line, a quiet agent, a whole session only, files that overlap or
   differ in commit, configuration, model files or window, a named commit, window and block
   length), the p-value, Holm's adjustment and its family size, and
   the two band rules with their outward rounding, the floor at the development interval,
   the fill ratio's rules on its logarithm, the two void claims, the held-out run's fixed
-  settings and its protocol claims, the four-hour sensitivity and the block autocorrelation. Reviewers wrote many of them. 121 are reviewers' hand mutants
+  settings and its protocol claims, the four-hour sensitivity and the block autocorrelation, and the engine's wait between two
+  actions on a side. Reviewers wrote many of them. 121 are reviewers' hand mutants
   as written: 50 on the phase 2 and recorder rules (the verifier's second read of PR 3, 27 of
   which had survived my tests), 58 on the sequence model (PR 4, from a list of 62 of which 33
   had survived), 12 on the scorer's comparison with L3 truth (Verifier 2, PR 5, from a list of
